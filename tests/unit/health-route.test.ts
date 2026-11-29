@@ -31,8 +31,8 @@ describe('GET /api/health', () => {
     queryRawMock.mockReset();
   });
 
-  it('(1) returns 200 with status:ok and db:ok when $queryRaw resolves', async () => {
-    queryRawMock.mockResolvedValue([{ 1: 1 }]);
+  it('(1) returns 200 with status:ok and db:ok when $queryRaw resolves with the schema present', async () => {
+    queryRawMock.mockResolvedValue([{ schemaPresent: true }]);
 
     const res = await GET();
 
@@ -81,6 +81,34 @@ describe('GET /api/health', () => {
     expect(body).not.toHaveProperty('error');
     expect(body.db).toBe('unreachable');
     expect(errorLog.mock.calls[0].join(' ')).toContain('Unknown database error');
+    errorLog.mockRestore();
+  });
+
+  it('(4) returns 503 with db:schema-missing when the user table is absent, logging it once and keeping the body generic', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    queryRawMock.mockResolvedValue([{ schemaPresent: false }]);
+
+    const res = await GET();
+
+    expect(res.status).toBe(503);
+    const body = await res.json() as Record<string, unknown>;
+    expect(body.status).toBe('degraded');
+    expect(body.db).toBe('schema-missing');
+    expect(Object.keys(body).sort()).toEqual(['db', 'status', 'timestamp']);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog.mock.calls[0].join(' ')).toContain('"User"');
+    errorLog.mockRestore();
+  });
+
+  it('(5) treats a malformed result as a missing schema (fails closed)', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    queryRawMock.mockResolvedValue([]);
+
+    const res = await GET();
+
+    expect(res.status).toBe(503);
+    const body = await res.json() as Record<string, unknown>;
+    expect(body.db).toBe('schema-missing');
     errorLog.mockRestore();
   });
 });
