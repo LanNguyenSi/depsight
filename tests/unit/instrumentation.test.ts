@@ -73,6 +73,20 @@ describe('instrumentation register()', () => {
     );
   });
 
+  // A value of only whitespace is not unset: compose's `${VAR:-0}` passes it
+  // through, and the default would trust a hop, so it exits like 'lots'.
+  it('exits non-zero for a whitespace-only WEBHOOK_TRUSTED_PROXY_HOPS', async () => {
+    vi.stubEnv('WEBHOOK_TRUSTED_PROXY_HOPS', '  ');
+    const { register } = await import('@/instrumentation');
+    await register();
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(startAutoScan).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Fatal configuration error'),
+      expect.stringContaining('WEBHOOK_TRUSTED_PROXY_HOPS'),
+    );
+  });
+
   it('does not exit for a valid WEBHOOK_TRUSTED_PROXY_HOPS', async () => {
     vi.stubEnv('WEBHOOK_TRUSTED_PROXY_HOPS', '0');
     const { register } = await import('@/instrumentation');

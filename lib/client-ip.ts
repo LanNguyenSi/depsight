@@ -18,15 +18,18 @@ const MAX_TRUSTED_PROXY_HOPS = 8;
 let warnedInvalidHops = false;
 
 /**
- * Parse WEBHOOK_TRUSTED_PROXY_HOPS. Unset or blank means the default. A whole
- * number from 0 to 8 is returned as given (0 means the header is not trusted
- * at all and every caller shares one bucket). Anything else throws, naming the
- * variable and the accepted range, so a misconfiguration fails at startup
- * (instrumentation.ts) instead of ending up trusting a hop.
+ * Parse WEBHOOK_TRUSTED_PROXY_HOPS. Unset or empty means the default; a value
+ * of only whitespace is invalid, not blank: compose's `${VAR:-0}` replaces
+ * only an unset or empty value, so `"  "` from `.env` or the shell does reach
+ * the app, and trusting a hop by default is exactly the failure this variable
+ * guards. A whole number from 0 to 8 is returned as given (0 means the header
+ * is not trusted at all and every caller shares one bucket). Anything else
+ * throws, naming the variable and the accepted range, so a misconfiguration
+ * fails at startup (instrumentation.ts) instead of ending up trusting a hop.
  */
 export function parseTrustedProxyHops(raw: string | undefined): number {
-  const text = raw?.trim();
-  if (text === undefined || text === '') return DEFAULT_TRUSTED_PROXY_HOPS;
+  if (raw === undefined || raw === '') return DEFAULT_TRUSTED_PROXY_HOPS;
+  const text = raw.trim();
   if (/^\d+$/.test(text)) {
     const n = Number(text);
     if (n <= MAX_TRUSTED_PROXY_HOPS) return n;
@@ -38,9 +41,10 @@ export function parseTrustedProxyHops(raw: string | undefined): number {
 
 /**
  * Number of trusted proxies in front of the app (WEBHOOK_TRUSTED_PROXY_HOPS),
- * read per request. Unset or blank means the default. An invalid value can only
- * be running when the startup check was bypassed, so as defence in depth it
- * trusts no hop at all (the header is ignored, like 0), with a one-time
+ * read per request. Unset or empty means the default (a whitespace-only value
+ * is invalid and falls through to the fallback below). An invalid value can
+ * only be running when the startup check was bypassed, so as defence in depth
+ * it trusts no hop at all (the header is ignored, like 0), with a one-time
  * warning.
  */
 export function trustedProxyHops(): number {
