@@ -91,6 +91,14 @@ The container-side targets run `docker compose run --rm app <command>`, and the 
 
 ## Self-hosting
 
+### Docker version minimums
+
+The README states Docker Engine 25 or later, Compose 2.24 or later and the buildx plugin. The minimums come from the shipped compose files:
+
+- The healthcheck `start_interval` in `docker-compose.yml` and `docker-compose.traefik.yml` needs Docker Engine 25 (see [Health check, resource limits and log rotation](#health-check-resource-limits-and-log-rotation)).
+- The `env_file` entry with `required: false` needs Compose 2.24.
+- Building the schema-migrate image needs BuildKit (the Docker buildx plugin, Docker Engine 23 or later), see [Which compose file](#which-compose-file).
+
 ### Which compose file
 
 Production has one documented path for a self-hosted instance: `docker-compose.yml` with `make prod`, described in the rest of this chapter. `docker-compose.traefik.yml` is the file of the hosted instance (deployed by the `.relay.yml` hook), not a second recommended setup: it carries that instance's hostnames and expects an external `traefik-public` network and a Traefik that already runs. Take it as a template only when you run Traefik too, and adapt it first; do not start it as it is. Do not rename either file: the deploy hook and the live instance refer to them by name.
