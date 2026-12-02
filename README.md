@@ -8,7 +8,7 @@ GitHub-connected security dashboard: CVEs, licenses, and dependency health, self
 
 ## Overview
 
-Dependency trees rot quietly: a CVE disclosed against a dependency installed six months ago will not surface until something fails, or until a customer asks. depsight runs continuous CVE, license, and staleness scanning across every repository a team owns, so the answer to "are we shipping known-vulnerable code right now?" is a dashboard view rather than an afternoon of manual audits, across npm, Python, Go, Java, Rust, and PHP (license detection does not cover Go). depsight reads the Dependabot alerts GitHub has raised for a repository and supplements them with an OSV query over the dependencies declared in its manifests; a package installed only transitively shows up only once GitHub has raised a Dependabot alert for it, so a 0-advisory scan does not rule out a vulnerable transitive dependency (see [Known limitations](docs/features.md#known-limitations)).
+Dependency trees rot quietly: a CVE disclosed against a dependency installed six months ago will not surface until something fails, or until a customer asks. depsight is a self-hosted dashboard that keeps scanning every repository a team owns for known CVEs, licenses and stale dependencies, so "are we shipping known-vulnerable code right now?" is a dashboard view rather than an afternoon of manual audits. It covers npm, Python, Go, Java, Rust and PHP, and combines the Dependabot alerts GitHub has raised with its own OSV lookup over the dependencies declared in each repository's manifests.
 
 For the broader operational picture beyond security, see [agent-ops-dashboard](https://github.com/LanNguyenSi/agent-ops-dashboard), which complements depsight with a fleet-wide repo-health view.
 
@@ -27,7 +27,7 @@ Full feature list, including known limitations, in [docs/features.md](docs/featu
 
 ## Quick start
 
-Prerequisites: Docker Engine 25 or later and Docker Compose 2.24 or later. The minimums come from the shipped compose files: the healthcheck `start_interval` needs Engine 25, the `env_file` entry with `required: false` needs Compose 2.24, and building the schema-migrate image needs BuildKit (the Docker buildx plugin, Docker Engine 23 or later). [docs/configuration.md](docs/configuration.md) covers the healthcheck ([Health check, resource limits and log rotation](docs/configuration.md#health-check-resource-limits-and-log-rotation)) and the migrate image build ([Which compose file](docs/configuration.md#which-compose-file)).
+Prerequisites: Docker Engine 25 or later with Compose 2.24 or later and the buildx plugin. The reasons for these minimums are in [docs/configuration.md](docs/configuration.md#docker-version-minimums).
 
 ```bash
 git clone https://github.com/LanNguyenSi/depsight.git
@@ -49,6 +49,13 @@ curl -X POST http://localhost:3000/api/scan \
 ```
 
 Create an API token on the Settings page (or via `POST /api/tokens` from a signed-in session); triggering scans needs the WRITE scope (the Settings form preselects READ; `POST /api/tokens` without a scope creates a WRITE token). The dashboard UI covers the same actions without a token. Endpoint reference in [docs/api.md](docs/api.md).
+
+## Known limitations
+
+- A scan with 0 advisories does not rule out a vulnerable package that is only installed transitively: it shows up only once GitHub has raised a Dependabot alert for it.
+- License detection does not cover Go (modules are listed as `UNKNOWN`).
+
+The full list is in [docs/features.md](docs/features.md#known-limitations).
 
 ## Documentation
 
