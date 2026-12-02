@@ -2,6 +2,7 @@ import semver from 'semver';
 import { createGitHubClient } from '@/lib/github';
 import { collectNpmReportVersions, type NpmReportVersion } from '@/lib/cve/osv';
 import { noteDegraded } from '@/lib/scan/degraded';
+import { readBodyCapped } from '@/lib/pr/webhook-security';
 import { getEcosystemLabel, type Ecosystem } from '@/lib/ecosystem';
 import {
   detectEcosystem,
@@ -188,16 +189,11 @@ export async function analyzeDepAge(
     await Promise.all(
       batch.map(async ({ name, versionSpec }) => {
         try {
-          const resp = await fetch(
-            `https://registry.npmjs.org/${encodeURIComponent(name)}`,
-            { headers: { Accept: 'application/json' } },
-          );
-          if (!resp.ok) {
+          const data = await fetchNpmPackument(name);
+          if (data === null) {
             deps.push(makeUnknownDep(name, versionSpec, reportVersions.get(name)));
             return;
           }
-
-          const data = await resp.json() as NpmPackageData;
           const latestVersion = pickLatestVersion(data);
 
           // Get publish date for the installed version: the version the
@@ -239,6 +235,40 @@ export async function analyzeDepAge(
   }
 
   return buildResult(deps);
+}
+
+/** Largest decoded npm packument the scan reads (`next` is about 32 MB today). */
+export const NPM_PACKUMENT_MAX_BYTES = 64 * 1024 * 1024;
+/** Time allowed for one registry lookup, headers and body read together. */
+export const NPM_REGISTRY_TIMEOUT_MS = 30_000;
+
+/**
+ * One npm registry lookup with a deadline and a byte cap. Returns null for a
+ * non-ok status or a body above `maxBytes` (the reader is cancelled once the
+ * cap is crossed); a network error, a timeout (the abort signal also covers the
+ * body read) or unparsable JSON throws, which the caller turns into an unknown
+ * row like a null.
+ */
+export async function fetchNpmPackument(
+  name: string,
+  maxBytes: number = NPM_PACKUMENT_MAX_BYTES,
+): Promise<NpmPackageData | null> {
+  const resp = await fetch(
+    `https://registry.npmjs.org/${encodeURIComponent(name)}`,
+    {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(NPM_REGISTRY_TIMEOUT_MS),
+    },
+  );
+  if (!resp.ok) return null;
+  // Only duck-typed mocks and empty bodies (204/205) lack a body stream; json() reads those.
+  if (!resp.body) return await resp.json() as NpmPackageData;
+  const buf = await readBodyCapped(resp, maxBytes);
+  if (buf === null) {
+    console.warn(`npm packument for ${name} exceeds ${maxBytes} bytes; treated as unknown`);
+    return null;
+  }
+  return JSON.parse(buf.toString('utf8')) as NpmPackageData;
 }
 
 /** The row's version: the raised one when the proof holds, else the floor strip. */

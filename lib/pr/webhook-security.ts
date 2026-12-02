@@ -39,11 +39,15 @@ export function hasWellFormedSignature(signatureHeader: string | null): boolean 
 }
 
 /**
- * Reads the request body as raw bytes, stopping as soon as more than
- * `maxBytes` have arrived. Returns null when the cap is exceeded, so an
- * unauthenticated caller can never make the server buffer more than the cap.
+ * Reads a request or response body as raw bytes, stopping as soon as more than
+ * `maxBytes` have arrived. Returns null when the cap is exceeded, so neither an
+ * unauthenticated caller nor a remote server can make this process buffer more
+ * than the cap.
  */
-export async function readBodyCapped(req: Request, maxBytes: number): Promise<Buffer | null> {
+export async function readBodyCapped(
+  req: { headers: Headers; body: ReadableStream<Uint8Array> | null },
+  maxBytes: number,
+): Promise<Buffer | null> {
   const declared = req.headers.get('content-length');
   if (declared !== null) {
     const n = Number(declared);
