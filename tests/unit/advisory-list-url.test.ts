@@ -30,6 +30,17 @@ const html = renderToStaticMarkup(
   createElement(LocaleProvider, null, createElement(AdvisoryList, { advisories })),
 );
 
+// A stored url whose raw spelling differs from its normalized href: the anchor
+// must carry the normalized href (safeHttpUrl's output), not the stored value,
+// so a reader cannot tell the two apart only when they differ.
+const storedVsNormalized = [
+  { ...base, id: 'a-mixed', ghsaId: 'GHSA-mixed-0000-0000', url: 'HTTPS://Example.Test/Adv' },
+];
+
+const mixedHtml = renderToStaticMarkup(
+  createElement(LocaleProvider, null, createElement(AdvisoryList, { advisories: storedVsNormalized })),
+);
+
 describe('AdvisoryList url guard', () => {
   it('renders no anchor for a stored javascript: url', () => {
     expect(html).not.toContain('javascript:');
@@ -42,5 +53,12 @@ describe('AdvisoryList url guard', () => {
     expect(anchors).toHaveLength(1);
     expect(anchors[0]).toContain('href="https://example.test/advisory/clean"');
     expect(anchors[0]).toContain('rel="noopener noreferrer"');
+  });
+
+  it('draws the href from the normalized url, not the stored spelling', () => {
+    const anchors = [...mixedHtml.matchAll(/<a\b[^>]*>/g)].map((m) => m[0]);
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]).toContain('href="https://example.test/Adv"');
+    expect(anchors[0]).not.toContain('HTTPS://Example.Test/Adv');
   });
 });

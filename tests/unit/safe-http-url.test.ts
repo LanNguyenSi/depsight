@@ -37,6 +37,15 @@ describe('safeHttpUrl keeps http and https', () => {
       'https://example.test/x',
     );
   });
+
+  it('trims characters the URL parser does not strip (NBSP and BOM)', () => {
+    // The explicit value.trim() also removes a leading NBSP (U+00A0) and a
+    // leading BOM (U+FEFF). The URL parser strips only C0 controls and ASCII
+    // space, so without that trim the parser would meet the leading U+00A0 or
+    // U+FEFF, read a relative URL and refuse a value that is really https.
+    expect(safeHttpUrl('\u00a0https://example.test/x')).toBe('https://example.test/x');
+    expect(safeHttpUrl('\ufeffhttps://example.test/x')).toBe('https://example.test/x');
+  });
 });
 
 describe('safeHttpUrl refuses every other scheme', () => {
