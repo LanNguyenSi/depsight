@@ -1,6 +1,11 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPythonDeps } from '@/lib/manifests/python';
 import type { DependencyInfo, DependencyStatus } from './age-checker';
+import {
+  fetchRegistryBody,
+  PYPI_PACKAGE_JSON_MAX_BYTES,
+  REGISTRY_TIMEOUT_MS,
+} from './registry-fetch';
 
 interface PyPIReleaseFile {
   upload_time_iso_8601?: string;
@@ -86,16 +91,20 @@ export async function scanPythonDeps(
     await Promise.all(
       batch.map(async ({ name, version }) => {
         try {
-          const resp = await fetch(
+          const responseBody = await fetchRegistryBody(
             `https://pypi.org/pypi/${encodeURIComponent(name)}/json`,
-            { headers: { Accept: 'application/json' } },
+            {
+              maxBytes: PYPI_PACKAGE_JSON_MAX_BYTES,
+              timeoutMs: REGISTRY_TIMEOUT_MS,
+              headers: { Accept: 'application/json' },
+            },
           );
-          if (!resp.ok) {
+          if (responseBody === null) {
             deps.push(makeUnknownDep(name, version));
             return;
           }
 
-          const data = (await resp.json()) as PyPIPackageData;
+          const data = JSON.parse(responseBody) as PyPIPackageData;
           const latestVersion = data.info?.version ?? '';
           const isDeprecated = false; // PyPI hat kein explizites Deprecated-Flag
 

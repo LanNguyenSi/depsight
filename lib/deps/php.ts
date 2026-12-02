@@ -1,6 +1,11 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPhpDeps } from '@/lib/manifests/php';
 import type { DependencyInfo, DependencyStatus } from './age-checker';
+import {
+  fetchRegistryBody,
+  PACKAGIST_P2_MAX_BYTES,
+  REGISTRY_TIMEOUT_MS,
+} from './registry-fetch';
 
 interface PackagistVersionEntry {
   version: string;
@@ -98,16 +103,20 @@ export async function scanPhpDeps(
       batch.map(async ({ name, version }) => {
         try {
           // Packagist p2 endpoint expects vendor/package
-          const resp = await fetch(
+          const responseBody = await fetchRegistryBody(
             `https://repo.packagist.org/p2/${name}.json`,
-            { headers: { Accept: 'application/json' } },
+            {
+              maxBytes: PACKAGIST_P2_MAX_BYTES,
+              timeoutMs: REGISTRY_TIMEOUT_MS,
+              headers: { Accept: 'application/json' },
+            },
           );
-          if (!resp.ok) {
+          if (responseBody === null) {
             deps.push(makeUnknownDep(name, version));
             return;
           }
 
-          const data = (await resp.json()) as PackagistData;
+          const data = JSON.parse(responseBody) as PackagistData;
           const packageVersions = data.packages[name];
           if (!packageVersions || packageVersions.length === 0) {
             deps.push(makeUnknownDep(name, version));

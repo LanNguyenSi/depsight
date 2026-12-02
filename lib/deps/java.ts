@@ -1,6 +1,11 @@
 import type { DependencyInfo } from './age-checker';
 import { createGitHubClient } from '@/lib/github';
 import { collectJavaDeps, type MavenDependency } from '@/lib/manifests/java';
+import {
+  fetchRegistryBody,
+  MAVEN_CENTRAL_MAX_BYTES,
+  REGISTRY_TIMEOUT_MS,
+} from './registry-fetch';
 
 interface MavenSearchDoc {
   latestVersion: string;
@@ -113,16 +118,18 @@ export async function scanJavaDeps(
       batch.map(async (dep) => {
         try {
           const url = `https://search.maven.org/solrsearch/select?q=g:${encodeURIComponent(dep.groupId)}+AND+a:${encodeURIComponent(dep.artifactId)}&rows=1&wt=json`;
-          const resp = await fetch(url, {
+          const searchBody = await fetchRegistryBody(url, {
+            maxBytes: MAVEN_CENTRAL_MAX_BYTES,
+            timeoutMs: REGISTRY_TIMEOUT_MS,
             headers: { Accept: 'application/json' },
           });
 
-          if (!resp.ok) {
+          if (searchBody === null) {
             results.push(makeUnknownDep(dep));
             return;
           }
 
-          const data = await resp.json() as MavenSearchResponse;
+          const data = JSON.parse(searchBody) as MavenSearchResponse;
           const doc = data.response.docs[0];
 
           if (!doc) {
@@ -141,9 +148,13 @@ export async function scanJavaDeps(
               `https://search.maven.org/solrsearch/select?q=g:${encodeURIComponent(dep.groupId)}` +
               `+AND+a:${encodeURIComponent(dep.artifactId)}` +
               `+AND+v:${encodeURIComponent(dep.version)}&core=gav&rows=1&wt=json`;
-            const gavResp = await fetch(gavUrl, { headers: { Accept: 'application/json' } });
-            if (gavResp.ok) {
-              const gavData = await gavResp.json() as MavenGavResponse;
+            const gavBody = await fetchRegistryBody(gavUrl, {
+              maxBytes: MAVEN_CENTRAL_MAX_BYTES,
+              timeoutMs: REGISTRY_TIMEOUT_MS,
+              headers: { Accept: 'application/json' },
+            });
+            if (gavBody !== null) {
+              const gavData = JSON.parse(gavBody) as MavenGavResponse;
               const gavDoc = gavData.response.docs[0];
               ({ publishedAt: installedPublishedAt, ageInDays: installedAgeInDays } =
                 resolveInstalledAge(gavDoc, now));
