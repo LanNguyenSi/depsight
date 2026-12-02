@@ -17,6 +17,9 @@ RUN apt-get update && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+# Read by next.config.ts at build time (the headers are baked into the routes manifest).
+ARG DEPSIGHT_FRAME_ANCESTORS=""
+ENV DEPSIGHT_FRAME_ANCESTORS=${DEPSIGHT_FRAME_ANCESTORS}
 RUN npm run build
 
 # ── Schema step (one-shot, target `migrate`) ─────────────────────────
