@@ -237,4 +237,18 @@ describe('buildRepoExportArchive', () => {
 
     expect(() => buildRepoExportArchive(dataWithNull)).not.toThrow();
   });
+
+  it('exports a stored advisory url that is not an http(s) URL as null (export guard)', () => {
+    const cveScan = makeCveScan();
+    cveScan.advisories[0] = { ...cveScan.advisories[0], url: 'javascript:alert(1)' };
+    const data = { ...makeFullData(), cveScan } as unknown as RepoExportData;
+
+    const archive = buildRepoExportArchive(data);
+    const text = new TextDecoder().decode(archive);
+
+    // The stored row predates the ingestion guard: cve.json carries the field
+    // as null, and the rejected value appears nowhere in the archive.
+    expect(text).toMatch(/"url":\s*null/);
+    expect(text).not.toContain('javascript:');
+  });
 });

@@ -35,6 +35,7 @@ import { collectRustDeps } from '@/lib/manifests/rust';
 import { collectPhpDepsResolved } from '@/lib/manifests/php';
 import type { GitHubAdvisory, Severity } from '@/lib/cve/github-advisories';
 import { noteDegraded } from '@/lib/scan/degraded';
+import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 // ---- Pure helpers ----------------------------------------------------------
 
@@ -1183,8 +1184,11 @@ export async function fetchOsvAdvisories(
           vuln.summary ??
           (vuln.details ? vuln.details.slice(0, 200) : vulnId);
         const publishedAt = vuln.published ? new Date(vuln.published) : null;
+        // Only an http(s) ADVISORY reference is usable as the advisory link; a
+        // rejected one falls back to the osv.dev link, as when no ADVISORY
+        // reference exists at all.
         const url =
-          vuln.references?.find((r) => r.type === 'ADVISORY')?.url ??
+          safeHttpUrl(vuln.references?.find((r) => r.type === 'ADVISORY')?.url) ??
           `https://osv.dev/vulnerability/${vulnId}`;
 
         for (const dep of affectedDeps) {

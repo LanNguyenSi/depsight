@@ -192,4 +192,82 @@ describe('GET /api/history', () => {
     await GET(req);
     expect(scanFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 10 }));
   });
+
+  // Malformed limit table: absent or empty means 30; otherwise the whole
+  // string must be digits and the value at least 1, else 400 (no database
+  // read at all); above 100 the take stays capped at 100.
+  it('uses the default take of 30 when limit is absent', async () => {
+    repoFindFirst.mockResolvedValue({ id: 'repo-1', fullName: 'owner/repo' });
+    scanFindMany.mockResolvedValue([]);
+    const req = new NextRequest('http://localhost/api/history?repoId=repo-1');
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(scanFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 30 }));
+  });
+
+  it('uses the default take of 30 for an empty limit (limit=)', async () => {
+    repoFindFirst.mockResolvedValue({ id: 'repo-1', fullName: 'owner/repo' });
+    scanFindMany.mockResolvedValue([]);
+    const req = new NextRequest('http://localhost/api/history?repoId=repo-1&limit=');
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(scanFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 30 }));
+  });
+
+  it('uses take 30 for limit=30', async () => {
+    repoFindFirst.mockResolvedValue({ id: 'repo-1', fullName: 'owner/repo' });
+    scanFindMany.mockResolvedValue([]);
+    const req = new NextRequest('http://localhost/api/history?repoId=repo-1&limit=30');
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(scanFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 30 }));
+  });
+
+  it('uses take 100 for limit=100 (the cap is inclusive)', async () => {
+    repoFindFirst.mockResolvedValue({ id: 'repo-1', fullName: 'owner/repo' });
+    scanFindMany.mockResolvedValue([]);
+    const req = new NextRequest('http://localhost/api/history?repoId=repo-1&limit=100');
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(scanFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 100 }));
+  });
+
+  it('caps take at 100 for limit=101', async () => {
+    repoFindFirst.mockResolvedValue({ id: 'repo-1', fullName: 'owner/repo' });
+    scanFindMany.mockResolvedValue([]);
+    const req = new NextRequest('http://localhost/api/history?repoId=repo-1&limit=101');
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(scanFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 100 }));
+  });
+
+  it('caps take at 100 for limit=9999', async () => {
+    repoFindFirst.mockResolvedValue({ id: 'repo-1', fullName: 'owner/repo' });
+    scanFindMany.mockResolvedValue([]);
+    const req = new NextRequest('http://localhost/api/history?repoId=repo-1&limit=9999');
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(scanFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 100 }));
+  });
+
+  const rejectedLimits: Array<[string, string]> = [
+    ['0', 'zero is below the minimum of 1'],
+    ['-5', 'a leading sign is not a digit'],
+    ['abc', 'not a number'],
+    ['10abc', 'trailing text: a parseInt prefix would swallow this into 10'],
+    ['1.5', 'a dot is not a digit'],
+  ];
+  for (const [value, why] of rejectedLimits) {
+    it(`answers 400 for limit=${value} (${why}) and reads nothing`, async () => {
+      const req = new NextRequest(
+        `http://localhost/api/history?repoId=repo-1&limit=${encodeURIComponent(value)}`,
+      );
+      const res = await GET(req);
+      expect(res.status).toBe(400);
+      const body = await res.json() as { error: string };
+      expect(body.error).toBe('limit must be a positive integer');
+      expect(scanFindMany).not.toHaveBeenCalled();
+      expect(repoFindFirst).not.toHaveBeenCalled();
+    });
+  }
 });

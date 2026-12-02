@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { createZipArchive, type ZipEntry } from '@/lib/archive/zip';
+import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 export type ExportScanType = 'cve' | 'license' | 'deps';
 
@@ -223,7 +224,8 @@ export function buildRepoExportArchive(data: RepoExportData): Uint8Array {
       vulnerableRange: advisory.vulnerableRange,
       fixedVersion: advisory.fixedVersion,
       publishedAt: advisory.publishedAt?.toISOString() ?? null,
-      url: advisory.url,
+      // Stored rows can predate the ingestion guard: export null, never the raw value.
+      url: safeHttpUrl(advisory.url),
     })),
   };
 
