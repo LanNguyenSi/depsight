@@ -5,7 +5,7 @@ export const DEFAULT_FRAME_ANCESTOR = 'https://project-pilot.opentriologue.ai';
 
 // The CSP host-source subset an entry must match, so characters the URL parser tolerates (`;`, `'`, `,`)
 // cannot end up in the header and add a directive.
-const HOST_SOURCE = /^https:\/\/([a-z0-9-]+(\.[a-z0-9-]+)*|\[[0-9a-f:.]+\])(:\d{1,5})?$/i;
+const HOST_SOURCE = /^https:\/\/([a-z0-9-]+(\.[a-z0-9-]+)*)(:\d{1,5})?$/i;
 
 // `headers()` is baked into the routes manifest by `next build`, so the extra origins must be known
 // when the build runs (the Docker build stage included), not only when the server starts.

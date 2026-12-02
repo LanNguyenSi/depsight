@@ -57,7 +57,7 @@ describe('next.config headers', () => {
     );
   });
 
-  it.each(['http://x.example.com', '*', 'javascript:alert(1)', 'https://*.example.com', 'garbage', 'https://a.example.com/path', 'https://a.example.com/', 'https://a.com;script-src', 'https://a.com;', "https://a'b.com", 'https://a.com,https://b.com', 'https://a.example.com:443'])(
+  it.each(['http://x.example.com', '*', 'javascript:alert(1)', 'https://*.example.com', 'garbage', 'https://a.example.com/path', 'https://a.example.com/', 'https://a.com;script-src', 'https://a.com;', "https://a'b.com", 'https://a.com,https://b.com', 'https://a.example.com:443', 'https://[::1]', 'https://a.com:99999', 'https://[::::]'])(
     'invalid entry %s fails',
     async (bad) => {
       await expect(loadHeaders(bad)).rejects.toThrow(/DEPSIGHT_FRAME_ANCESTORS/);
