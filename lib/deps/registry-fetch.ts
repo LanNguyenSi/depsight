@@ -15,31 +15,36 @@ import { readBodyCapped } from '@/lib/pr/webhook-security';
 export const REGISTRY_TIMEOUT_MS = 30_000;
 
 /**
- * One PyPI package JSON. Largest measured response: 3,901,681 bytes
- * (`curl --compressed https://pypi.org/pypi/botocore/json`, decoded), with
- * numpy at 3,785,289 and boto3 at 3,354,009.
+ * One PyPI package JSON, the same 64 MiB as the npm packument cap. Largest
+ * measured response: 41,508,776 bytes
+ * (`curl --compressed https://pypi.org/pypi/ddtrace/json`, decoded), about 1.6x
+ * under the cap; the next largest were pydantic-core at 13,350,200 and
+ * grpcio-tools at 10,251,396. A PyPI package JSON lists every release, so the
+ * biggest ones keep growing: re-measure before lowering this.
  */
-export const PYPI_PACKAGE_JSON_MAX_BYTES = 16 * 1024 * 1024;
+export const PYPI_PACKAGE_JSON_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
- * One Packagist `p2` metadata document. Largest measured response: 1,025,767
- * bytes (`curl --compressed https://repo.packagist.org/p2/laravel/framework.json`,
- * decoded), with phpunit/phpunit at 760,285.
+ * One Packagist `p2` metadata document. Largest measured response: 1,653,552
+ * bytes (`curl --compressed https://repo.packagist.org/p2/aws/aws-sdk-php.json`,
+ * decoded), about 5x under the cap, with laravel/framework at 1,025,767.
  */
 export const PACKAGIST_P2_MAX_BYTES = 8 * 1024 * 1024;
 
 /**
- * One crates.io crate document. Largest measured response: 1,488,739 bytes
- * (`curl --compressed -A <ua> https://crates.io/api/v1/crates/windows`, decoded),
- * with syn at 594,125 and serde at 440,993.
+ * One crates.io crate document. Largest measured response: 4,615,091 bytes
+ * (`curl --compressed -A <ua> https://crates.io/api/v1/crates/web-sys`,
+ * decoded), about 3.6x under the cap, with windows at 1,488,739 and aws-sdk-ec2
+ * at 676,857.
  */
-export const CRATES_IO_CRATE_MAX_BYTES = 8 * 1024 * 1024;
+export const CRATES_IO_CRATE_MAX_BYTES = 16 * 1024 * 1024;
 
 /**
  * One Go proxy response (a `@v/list` body or a `@v/<version>.info` body).
- * Largest measured response: 14,433 bytes
- * (`curl --compressed https://proxy.golang.org/k8s.io/kubernetes/@v/list`), the
- * version lists growing by about 20 bytes per release.
+ * Largest measured response: 16,281 bytes
+ * (`curl --compressed https://proxy.golang.org/github.com/aws/aws-sdk-go/@v/list`),
+ * with k8s.io/kubernetes at 14,433; the version lists grow by about 20 bytes
+ * per release.
  */
 export const GO_PROXY_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -47,15 +52,15 @@ export const GO_PROXY_MAX_BYTES = 4 * 1024 * 1024;
  * One Maven Central answer: a `solrsearch` document (`rows=1`) or a POM.
  * Largest measured responses: 136,483 bytes for a POM
  * (`curl --compressed https://repo1.maven.org/maven2/org/apache/spark/spark-parent_2.12/3.5.1/spark-parent_2.12-3.5.1.pom`)
- * and 735 bytes for a search document.
+ * and 882 bytes for a search document.
  */
 export const MAVEN_CENTRAL_MAX_BYTES = 1 * 1024 * 1024;
 
 /**
  * One npm `/latest` manifest (the license lookup in lib/license/detector.ts).
- * Largest measured response: 4,833 bytes
- * (`curl --compressed https://registry.npmjs.org/typescript/latest`), well under
- * the packument cap of the age scan.
+ * Largest measured response: 4,990 bytes
+ * (`curl --compressed https://registry.npmjs.org/aws-sdk/latest`), about 200x
+ * under the cap.
  */
 export const NPM_LATEST_MAX_BYTES = 1 * 1024 * 1024;
 
@@ -95,5 +100,6 @@ export async function fetchRegistryBody(
     );
     return null;
   }
-  return buf.toString('utf8');
+  // A TextDecoder drops a leading BOM, as `Response.text()` does.
+  return new TextDecoder('utf-8').decode(buf);
 }

@@ -465,7 +465,12 @@ for (const site of SITES) {
       for (const call of calls) {
         expect(call.init?.signal).toBeInstanceOf(AbortSignal);
       }
-      expect(timeout).toHaveBeenCalledWith(REGISTRY_TIMEOUT_MS);
+      // One deadline per fetch, each the shared one (the secondary lookups of
+      // the Go and Maven sites included).
+      expect(timeout).toHaveBeenCalledTimes(calls.length);
+      for (const [ms] of timeout.mock.calls) {
+        expect(ms).toBe(REGISTRY_TIMEOUT_MS);
+      }
     });
   });
 }

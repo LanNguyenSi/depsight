@@ -12,6 +12,11 @@ import {
   fetchRegistryBody,
   REGISTRY_TIMEOUT_MS,
   PYPI_PACKAGE_JSON_MAX_BYTES,
+  PACKAGIST_P2_MAX_BYTES,
+  CRATES_IO_CRATE_MAX_BYTES,
+  GO_PROXY_MAX_BYTES,
+  MAVEN_CENTRAL_MAX_BYTES,
+  NPM_LATEST_MAX_BYTES,
 } from '@/lib/deps/registry-fetch';
 
 const PYPI_URL = 'https://pypi.org/pypi/example/json';
@@ -139,8 +144,53 @@ describe('fetchRegistryBody', () => {
     expect(outcome).toBe('rejected:TimeoutError');
   });
 
-  it('keeps the 30 s production deadline and the PyPI cap as exported constants', () => {
+  it('decodes a multi-byte UTF-8 character split across two chunks exactly', async () => {
+    // U+00E9 is 0xC3 0xA9 and U+20AC is 0xE2 0x82 0xAC: split inside both.
+    const bytes = encode('caf\u00e9 \u20ac');
+    const cut = bytes.indexOf(0xc3) + 1;
+    const cut2 = bytes.indexOf(0xe2) + 2;
+    const chunks = [bytes.slice(0, cut), bytes.slice(cut, cut2), bytes.slice(cut2)];
+    vi.stubGlobal('fetch', vi.fn(async () => streamed(chunks).response));
+    expect(await fetchRegistryBody(PYPI_URL, { maxBytes: 1024, timeoutMs: 1000 })).toBe('caf\u00e9 \u20ac');
+  });
+
+  it('strips a leading UTF-8 BOM like Response.text(), so a JSON body still parses', async () => {
+    const body = new Uint8Array([0xef, 0xbb, 0xbf, ...encode('{"license":"MIT"}')]);
+    vi.stubGlobal('fetch', vi.fn(async () => streamed([body]).response));
+    const text = await fetchRegistryBody(PYPI_URL, { maxBytes: 1024, timeoutMs: 1000 });
+    expect(text).toBe('{"license":"MIT"}');
+    expect(JSON.parse(text as string)).toEqual({ license: 'MIT' });
+  });
+
+  it('rejects when the deadline fires during the body read', async () => {
+    // The headers arrive at once; the body then stalls until the signal aborts.
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encode('{"partial":'));
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason));
+        },
+      });
+      return new Response(body, { status: 200 });
+    }));
+    const settled = fetchRegistryBody(PYPI_URL, {
+      maxBytes: 1024,
+      timeoutMs: 20,
+    }).then((text) => `resolved:${text}`, (err: Error) => `rejected:${err.name}`);
+    const outcome = await Promise.race([
+      settled,
+      new Promise<string>((resolve) => setTimeout(() => resolve('never-aborted'), 1000)),
+    ]);
+    expect(outcome).toBe('rejected:TimeoutError');
+  });
+
+  it('keeps the 30 s production deadline and the per-ecosystem caps as exported constants', () => {
     expect(REGISTRY_TIMEOUT_MS).toBe(30_000);
-    expect(PYPI_PACKAGE_JSON_MAX_BYTES).toBe(16 * 1024 * 1024);
+    expect(PYPI_PACKAGE_JSON_MAX_BYTES).toBe(64 * 1024 * 1024);
+    expect(CRATES_IO_CRATE_MAX_BYTES).toBe(16 * 1024 * 1024);
+    expect(PACKAGIST_P2_MAX_BYTES).toBe(8 * 1024 * 1024);
+    expect(GO_PROXY_MAX_BYTES).toBe(4 * 1024 * 1024);
+    expect(MAVEN_CENTRAL_MAX_BYTES).toBe(1024 * 1024);
+    expect(NPM_LATEST_MAX_BYTES).toBe(1024 * 1024);
   });
 });
