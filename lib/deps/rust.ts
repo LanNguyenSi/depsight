@@ -1,6 +1,11 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectRustDeps } from '@/lib/manifests/rust';
 import type { DependencyInfo, DependencyStatus } from './age-checker';
+import {
+  CRATES_IO_CRATE_MAX_BYTES,
+  fetchRegistryBody,
+  REGISTRY_TIMEOUT_MS,
+} from './registry-fetch';
 
 interface CrateVersion {
   num: string;
@@ -86,21 +91,23 @@ export async function scanRustDeps(
     await Promise.all(
       batch.map(async ({ name, version }) => {
         try {
-          const resp = await fetch(
+          const responseBody = await fetchRegistryBody(
             `https://crates.io/api/v1/crates/${encodeURIComponent(name)}`,
             {
+              maxBytes: CRATES_IO_CRATE_MAX_BYTES,
+              timeoutMs: REGISTRY_TIMEOUT_MS,
               headers: {
                 Accept: 'application/json',
                 'User-Agent': 'depsight/1.0 (https://github.com/depsight)',
               },
             },
           );
-          if (!resp.ok) {
+          if (responseBody === null) {
             deps.push(makeUnknownDep(name, version));
             return;
           }
 
-          const data = (await resp.json()) as CrateData;
+          const data = JSON.parse(responseBody) as CrateData;
           const latestVersion = data.crate.max_stable_version ?? data.crate.newest_version ?? '';
 
           // Check if all versions are yanked (effectively deprecated)

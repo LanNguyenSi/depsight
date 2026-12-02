@@ -6,6 +6,11 @@ import {
   unionNpmDeps,
 } from '@/lib/manifest-discovery';
 import { isNothingThere, noteDegraded } from '@/lib/scan/degraded';
+import {
+  fetchRegistryBody,
+  NPM_LATEST_MAX_BYTES,
+  REGISTRY_TIMEOUT_MS,
+} from '@/lib/deps/registry-fetch';
 import { classifyLicense } from './classifier';
 import { scanPythonLicenses } from './python';
 import { scanGoLicenses } from './go';
@@ -97,12 +102,16 @@ export async function detectLicenses(
         await Promise.all(
           batch.map(async (entry) => {
             try {
-              const response = await fetch(
+              const latestBody = await fetchRegistryBody(
                 `https://registry.npmjs.org/${encodeURIComponent(entry.packageName)}/latest`,
-                { headers: { Accept: 'application/json' } },
+                {
+                  maxBytes: NPM_LATEST_MAX_BYTES,
+                  timeoutMs: REGISTRY_TIMEOUT_MS,
+                  headers: { Accept: 'application/json' },
+                },
               );
-              if (response.ok) {
-                const data = await response.json() as { license?: string };
+              if (latestBody !== null) {
+                const data = JSON.parse(latestBody) as { license?: string };
                 const detectedLicense = data.license ?? 'UNKNOWN';
                 const classification = classifyLicense(detectedLicense);
                 licenses.push({

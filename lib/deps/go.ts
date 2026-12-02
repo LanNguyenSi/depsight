@@ -1,6 +1,7 @@
 import type { DependencyInfo } from './age-checker';
 import { createGitHubClient } from '@/lib/github';
 import { collectGoDeps } from '@/lib/manifests/go';
+import { fetchRegistryBody, GO_PROXY_MAX_BYTES, REGISTRY_TIMEOUT_MS } from './registry-fetch';
 
 interface GoProxyVersionInfo {
   Version: string;
@@ -114,26 +115,27 @@ export async function scanGoDeps(
           const encodedPath = encodeGoModulePath(mod.name);
 
           // Fetch version list
-          const listResp = await fetch(
+          const listText = await fetchRegistryBody(
             `https://proxy.golang.org/${encodedPath}/@v/list`,
+            { maxBytes: GO_PROXY_MAX_BYTES, timeoutMs: REGISTRY_TIMEOUT_MS },
           );
-          if (!listResp.ok) {
+          if (listText === null) {
             deps.push(makeUnknownDep(mod.name, mod.version));
             return;
           }
 
-          const listText = await listResp.text();
           const versions = listText.trim().split('\n').filter(Boolean);
           const latestVersion = pickLatestGoVersion(versions);
 
           // Fetch version info for installed version
           let publishedAt: Date | null = null;
           try {
-            const infoResp = await fetch(
+            const infoText = await fetchRegistryBody(
               `https://proxy.golang.org/${encodedPath}/@v/${mod.version}.info`,
+              { maxBytes: GO_PROXY_MAX_BYTES, timeoutMs: REGISTRY_TIMEOUT_MS },
             );
-            if (infoResp.ok) {
-              const info = (await infoResp.json()) as GoProxyVersionInfo;
+            if (infoText !== null) {
+              const info = JSON.parse(infoText) as GoProxyVersionInfo;
               publishedAt = new Date(info.Time);
             }
           } catch {
@@ -144,11 +146,12 @@ export async function scanGoDeps(
           let latestPublishedAt: Date | null = null;
           if (latestVersion && latestVersion !== mod.version) {
             try {
-              const latestInfoResp = await fetch(
+              const latestInfoText = await fetchRegistryBody(
                 `https://proxy.golang.org/${encodedPath}/@v/${latestVersion}.info`,
+                { maxBytes: GO_PROXY_MAX_BYTES, timeoutMs: REGISTRY_TIMEOUT_MS },
               );
-              if (latestInfoResp.ok) {
-                const latestInfo = (await latestInfoResp.json()) as GoProxyVersionInfo;
+              if (latestInfoText !== null) {
+                const latestInfo = JSON.parse(latestInfoText) as GoProxyVersionInfo;
                 latestPublishedAt = new Date(latestInfo.Time);
               }
             } catch {

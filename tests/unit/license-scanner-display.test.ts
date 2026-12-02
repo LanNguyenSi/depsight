@@ -34,7 +34,9 @@ import { scanRustLicenses } from '@/lib/license/rust';
 const fetchMock = vi.fn();
 
 function jsonResponse(body: unknown) {
-  return { ok: true, json: async () => body };
+  // A real Response: the scanner reads the body through the shared capped
+  // reader, which consumes `body` (a duck-typed `{ ok, json }` has no stream).
+  return new Response(JSON.stringify(body), { status: 200 });
 }
 
 beforeEach(() => {

@@ -2,6 +2,11 @@ import { createGitHubClient } from '@/lib/github';
 import { collectRustDeps } from '@/lib/manifests/rust';
 import type { LicenseEntry } from './detector';
 import { classifyLicense, type LicenseClassification } from './classifier';
+import {
+  CRATES_IO_CRATE_MAX_BYTES,
+  fetchRegistryBody,
+  REGISTRY_TIMEOUT_MS,
+} from '@/lib/deps/registry-fetch';
 
 interface CrateVersion {
   num: string;
@@ -79,16 +84,18 @@ export async function scanRustLicenses(
     await Promise.all(
       batch.map(async ({ name, version }) => {
         try {
-          const resp = await fetch(
+          const responseBody = await fetchRegistryBody(
             `https://crates.io/api/v1/crates/${encodeURIComponent(name)}`,
             {
+              maxBytes: CRATES_IO_CRATE_MAX_BYTES,
+              timeoutMs: REGISTRY_TIMEOUT_MS,
               headers: {
                 Accept: 'application/json',
                 'User-Agent': 'depsight/1.0 (https://github.com/depsight)',
               },
             },
           );
-          if (!resp.ok) {
+          if (responseBody === null) {
             licenses.push({
               packageName: name,
               version,
@@ -100,7 +107,7 @@ export async function scanRustLicenses(
             return;
           }
 
-          const data = (await resp.json()) as CrateData;
+          const data = JSON.parse(responseBody) as CrateData;
           const latestVersion = data.versions.length > 0 ? data.versions[0] : undefined;
           const spdxLicense = latestVersion?.license ?? 'UNKNOWN';
           const resolved = resolveRustLicense(spdxLicense);

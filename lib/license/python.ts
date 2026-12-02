@@ -2,6 +2,11 @@ import { createGitHubClient } from '@/lib/github';
 import { collectPythonDeps } from '@/lib/manifests/python';
 import type { LicenseEntry } from './detector';
 import { COPYLEFT_LICENSES, classifyLicense, type LicenseClassification } from './classifier';
+import {
+  fetchRegistryBody,
+  PYPI_PACKAGE_JSON_MAX_BYTES,
+  REGISTRY_TIMEOUT_MS,
+} from '@/lib/deps/registry-fetch';
 
 interface PyPIPackageInfo {
   info?: {
@@ -115,11 +120,15 @@ export async function scanPythonLicenses(
     await Promise.all(
       batch.map(async ({ name, version }) => {
         try {
-          const resp = await fetch(
+          const responseBody = await fetchRegistryBody(
             `https://pypi.org/pypi/${encodeURIComponent(name)}/json`,
-            { headers: { Accept: 'application/json' } },
+            {
+              maxBytes: PYPI_PACKAGE_JSON_MAX_BYTES,
+              timeoutMs: REGISTRY_TIMEOUT_MS,
+              headers: { Accept: 'application/json' },
+            },
           );
-          if (!resp.ok) {
+          if (responseBody === null) {
             licenses.push({
               packageName: name,
               version: version || 'unknown',
@@ -131,7 +140,7 @@ export async function scanPythonLicenses(
             return;
           }
 
-          const data = (await resp.json()) as PyPIPackageInfo;
+          const data = JSON.parse(responseBody) as PyPIPackageInfo;
           const rawLicense = data.info?.license ?? '';
           const resolved = resolvePythonLicense(rawLicense);
 

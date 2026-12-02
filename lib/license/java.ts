@@ -6,6 +6,11 @@ import {
   classifyLicense,
   type LicenseClassification,
 } from './classifier';
+import {
+  fetchRegistryBody,
+  MAVEN_CENTRAL_MAX_BYTES,
+  REGISTRY_TIMEOUT_MS,
+} from '@/lib/deps/registry-fetch';
 
 // Map common non-SPDX license names to copyleft detection
 const COPYLEFT_NAME_PATTERNS: ReadonlyArray<string> = [
@@ -80,11 +85,13 @@ export async function scanJavaLicenses(
           const groupPath = dep.groupId.replace(/\./g, '/');
           const pomUrl = `https://repo1.maven.org/maven2/${groupPath}/${dep.artifactId}/${dep.version}/${dep.artifactId}-${dep.version}.pom`;
 
-          const resp = await fetch(pomUrl, {
+          const pomXml = await fetchRegistryBody(pomUrl, {
+            maxBytes: MAVEN_CENTRAL_MAX_BYTES,
+            timeoutMs: REGISTRY_TIMEOUT_MS,
             headers: { Accept: 'application/xml' },
           });
 
-          if (!resp.ok) {
+          if (pomXml === null) {
             results.push({
               packageName,
               version: dep.version,
@@ -96,7 +103,6 @@ export async function scanJavaLicenses(
             return;
           }
 
-          const pomXml = await resp.text();
           const licenseName = parseLicenseFromPom(pomXml);
           const classification = classifyJavaLicense(licenseName);
 

@@ -2,6 +2,11 @@ import { createGitHubClient } from '@/lib/github';
 import { collectPhpDeps } from '@/lib/manifests/php';
 import type { LicenseEntry } from './detector';
 import { classifyLicense } from './classifier';
+import {
+  fetchRegistryBody,
+  PACKAGIST_P2_MAX_BYTES,
+  REGISTRY_TIMEOUT_MS,
+} from '@/lib/deps/registry-fetch';
 
 interface PackagistVersionEntry {
   version: string;
@@ -35,11 +40,15 @@ export async function scanPhpLicenses(
     await Promise.all(
       batch.map(async ({ name, version }) => {
         try {
-          const resp = await fetch(
+          const responseBody = await fetchRegistryBody(
             `https://repo.packagist.org/p2/${name}.json`,
-            { headers: { Accept: 'application/json' } },
+            {
+              maxBytes: PACKAGIST_P2_MAX_BYTES,
+              timeoutMs: REGISTRY_TIMEOUT_MS,
+              headers: { Accept: 'application/json' },
+            },
           );
-          if (!resp.ok) {
+          if (responseBody === null) {
             licenses.push({
               packageName: name,
               version,
@@ -51,7 +60,7 @@ export async function scanPhpLicenses(
             return;
           }
 
-          const data = (await resp.json()) as PackagistData;
+          const data = JSON.parse(responseBody) as PackagistData;
           const packageVersions = data.packages[name];
           if (!packageVersions || packageVersions.length === 0) {
             licenses.push({
