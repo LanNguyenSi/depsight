@@ -288,8 +288,11 @@ The path is dump and restore into a fresh data directory, with the old one kept 
 8. Keep the old volume until the new major has produced a backup of its own ([Backup and restore](#backup-and-restore)). Remove it then (`docker volume rm <the old name>`) and prune the superseded 16 image ([Image and build-cache pruning](#image-and-build-cache-pruning)).
 
 Roll back: `docker compose -f docker-compose.yml down`, put the old tag (`postgres:16-alpine`) and the old volume name back, run `make prod` and check `GET /api/health`. The new server never opened the old data directory, so the old pair starts where step 2 left it, and the dump of step 1 stays as a second safety net.
+| `DEPSIGHT_FRAME_ANCESTORS` | optional, build time | (none) | Extra origins allowed to frame the app, space-separated `https://` origins without path or wildcard (for example `https://app.example.com`). Added to the built-in `frame-ancestors 'self' https://project-pilot.opentriologue.ai`. The value is read by `next build` (the headers are baked into the build), so for the Docker image pass it as `--build-arg DEPSIGHT_FRAME_ANCESTORS=...`; an invalid entry fails the build |
 
 ### Network access
+
+The app sets its own response headers (`Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`) in `next.config.ts`; the Traefik labels add none. It sends no `Strict-Transport-Security` and no `X-Frame-Options`.
 
 The app needs outbound HTTPS to these hosts:
 
