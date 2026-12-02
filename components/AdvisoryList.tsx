@@ -11,6 +11,7 @@ import {
   type AdvisoryStatusValue,
 } from '@/lib/advisory-state-client';
 import { SeverityBadge } from './SeverityBadge';
+import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
 type Source = 'dependabot' | 'osv';
@@ -183,6 +184,8 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
           {filtered.map((advisory) => {
             const state = stateOf(advisory);
             const pending = pendingKey === advisoryStateKey(advisory);
+            // Stored rows can predate the ingestion guard: no link for a non-http(s) url.
+            const detailsUrl = safeHttpUrl(advisory.url);
             return (
             <div
               key={advisory.id}
@@ -234,9 +237,9 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
                   </div>
                 </div>
                 <div className="shrink-0 flex flex-col items-end gap-1.5">
-                  {advisory.url && (
+                  {detailsUrl && (
                     <a
-                      href={advisory.url}
+                      href={detailsUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center min-h-6 text-xs text-blue-400 hover:text-blue-300 transition-colors"

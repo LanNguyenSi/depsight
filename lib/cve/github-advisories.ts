@@ -1,4 +1,5 @@
 import { createGitHubClient } from '@/lib/github';
+import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
 
@@ -110,7 +111,8 @@ export async function fetchRepoAdvisories(
         vulnerableRange: vuln?.vulnerable_version_range ?? null,
         fixedVersion: vuln?.first_patched_version?.identifier ?? null,
         publishedAt: advisory.published_at ? new Date(advisory.published_at) : null,
-        url: advisory.url ?? null,
+        // The alert's advisory URL is only kept when it is an http(s) URL.
+        url: safeHttpUrl(advisory.url),
         source: 'dependabot',
       });
     }

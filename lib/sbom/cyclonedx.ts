@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
+import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 // CycloneDX 1.4 JSON schema types
 export interface CycloneDXComponent {
@@ -216,7 +217,8 @@ export async function generateSBOM(
             }
           : {
               name: 'GitHub Advisory Database',
-              url: advisory.url ?? undefined,
+              // Stored rows can predate the ingestion guard: omit, never export the raw value.
+              url: safeHttpUrl(advisory.url) ?? undefined,
             },
         ratings: [{
           severity: severityToCycloneDX(advisory.severity),

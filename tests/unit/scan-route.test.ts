@@ -448,6 +448,64 @@ describe('GET /api/scan — route status codes', () => {
     expect(body.scan.riskScore).toBe(20);
     expect(stateFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { repoId: 'repo-1' } }));
   });
+
+  it('sanitizes each stored advisory url through safeHttpUrl in the GET answer', async () => {
+    // The GET answer is a reader of stored Advisory rows (depsight_get_cves
+    // reads it), so a row written before the ingestion guard must not go out
+    // with its raw url: javascript: drops to null, a mixed-case https row is
+    // normalized to its parsed href.
+    scanFindFirst.mockResolvedValueOnce({
+      id: 'scan-url',
+      scannedAt: new Date('2026-01-01T00:00:00Z'),
+      status: 'COMPLETED',
+      degradedReason: null,
+      riskScore: 0,
+      cveCount: 2,
+      criticalCount: 0,
+      highCount: 1,
+      mediumCount: 0,
+      lowCount: 1,
+      advisories: [
+        {
+          id: 'adv-evil',
+          ghsaId: 'GHSA-evil-0000-0000',
+          cveId: null,
+          source: 'osv',
+          severity: 'HIGH',
+          summary: 'stored before the guard',
+          packageName: 'lodash',
+          ecosystem: 'npm',
+          vulnerableRange: null,
+          fixedVersion: null,
+          publishedAt: null,
+          url: 'javascript:alert(1)',
+        },
+        {
+          id: 'adv-mixed',
+          ghsaId: 'GHSA-mixed-0000-0000',
+          cveId: null,
+          source: 'osv',
+          severity: 'LOW',
+          summary: 'mixed-case stored url',
+          packageName: 'requests',
+          ecosystem: 'pip',
+          vulnerableRange: null,
+          fixedVersion: null,
+          publishedAt: null,
+          url: 'HTTPS://Example.Test/A',
+        },
+      ],
+    });
+
+    const res = await GET(new NextRequest('http://localhost/api/scan?repoId=repo-1'));
+
+    expect(res.status).toBe(200);
+    const body = await res.json() as {
+      scan: { advisories: Array<{ id: string; url: string | null }> };
+    };
+    expect(body.scan.advisories[0].url).toBeNull();
+    expect(body.scan.advisories[1].url).toBe('https://example.test/A');
+  });
 });
 
 describe('POST /api/scan: per-user rate limit', () => {

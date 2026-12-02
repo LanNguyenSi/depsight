@@ -142,4 +142,25 @@ describe('fetchRepoAdvisories', () => {
       status: 500,
     });
   });
+
+  it('maps an advisory url that is not an http(s) URL to null (ingestion guard)', async () => {
+    const alertWithEvilUrl = makeAlert(1);
+    alertWithEvilUrl.security_advisory.url = 'javascript:alert(1)';
+
+    vi.mocked(createGitHubClient).mockReturnValue(
+      makeMockOctokit(() =>
+        Promise.resolve([alertWithEvilUrl, makeAlert(2)]),
+      ) as ReturnType<typeof createGitHubClient>,
+    );
+
+    const result = await fetchRepoAdvisories('token', 'owner', 'repo');
+
+    expect(result.advisories).toHaveLength(2);
+    // The rejected advisory keeps its row, without a link.
+    expect(result.advisories[0].url).toBeNull();
+    // An ordinary https url survives unchanged.
+    expect(result.advisories[1].url).toBe(
+      'https://github.com/advisories/GHSA-0000-0000-0002',
+    );
+  });
 });

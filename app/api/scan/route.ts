@@ -6,6 +6,7 @@ import { scanRepository, ScanAccessError } from '@/lib/cve/scanner';
 import { scanRateLimiter, rateLimitedResponse } from '@/lib/rate-limit';
 import { readJsonCapped } from '@/lib/http/read-json-capped';
 import { serverError } from '@/lib/http/server-error';
+import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 export const dynamic = 'force-dynamic';
 
@@ -137,7 +138,7 @@ export async function GET(req: NextRequest) {
         vulnerableRange: a.vulnerableRange,
         fixedVersion: a.fixedVersion,
         publishedAt: a.publishedAt,
-        url: a.url,
+        url: safeHttpUrl(a.url),
         state: stateByKey.get(`${a.ghsaId} ${a.packageName}`) ?? null,
       })),
     },

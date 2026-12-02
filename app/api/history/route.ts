@@ -14,10 +14,26 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const repoId = searchParams.get('repoId');
-  const limit = Math.min(parseInt(searchParams.get('limit') ?? '30', 10), 100);
 
   if (!repoId) {
     return NextResponse.json({ error: 'repoId is required' }, { status: 400 });
+  }
+
+  // limit: absent or empty means 30; anything else must be all digits with a
+  // value of at least 1. A parseInt prefix read would swallow `10abc` into 10
+  // and turn `abc` into NaN, and a NaN take makes Prisma throw, so a malformed
+  // value answers 400 instead; above the cap it stays capped at 100.
+  const limitParam = searchParams.get('limit');
+  let limit = 30;
+  if (limitParam !== null && limitParam !== '') {
+    if (!/^\d+$/.test(limitParam)) {
+      return NextResponse.json({ error: 'limit must be a positive integer' }, { status: 400 });
+    }
+    const requestedLimit = Number(limitParam);
+    if (requestedLimit < 1) {
+      return NextResponse.json({ error: 'limit must be a positive integer' }, { status: 400 });
+    }
+    limit = Math.min(requestedLimit, 100);
   }
 
   // Verify user owns repo
