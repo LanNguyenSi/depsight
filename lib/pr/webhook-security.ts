@@ -43,7 +43,10 @@ export function hasWellFormedSignature(signatureHeader: string | null): boolean 
  * `maxBytes` have arrived. Returns null when the cap is exceeded, so an
  * unauthenticated caller can never make the server buffer more than the cap.
  */
-export async function readBodyCapped(req: Request, maxBytes: number): Promise<Buffer | null> {
+export async function readBodyCapped(
+  req: { headers: Headers; body: ReadableStream<Uint8Array> | null },
+  maxBytes: number,
+): Promise<Buffer | null> {
   const declared = req.headers.get('content-length');
   if (declared !== null) {
     const n = Number(declared);
