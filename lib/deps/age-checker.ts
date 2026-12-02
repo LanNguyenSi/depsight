@@ -261,7 +261,7 @@ export async function fetchNpmPackument(
     },
   );
   if (!resp.ok) return null;
-  // A response without a body stream has nothing to bound; json() reads it as before.
+  // Only duck-typed mocks and empty bodies (204/205) lack a body stream; json() reads those.
   if (!resp.body) return await resp.json() as NpmPackageData;
   const buf = await readBodyCapped(resp, maxBytes);
   if (buf === null) {

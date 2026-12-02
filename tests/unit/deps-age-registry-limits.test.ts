@@ -19,7 +19,7 @@ const PACKUMENT = {
 const encode = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
 
 /** A streamed response; `pulled` counts chunks read, `cancelled` the reader cancel. */
-function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
+function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}, status = 200) {
   const state = { pulled: 0, cancelled: false };
   let i = 0;
   const body = new ReadableStream<Uint8Array>({
@@ -32,7 +32,7 @@ function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
       state.cancelled = true;
     },
   }, { highWaterMark: 0 });
-  return { state, response: new Response(body, { status: 200, headers }) };
+  return { state, response: new Response(body, { status, headers }) };
 }
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -114,9 +114,11 @@ describe('npm registry limits in the dependency age scan', () => {
     expect(timeout).toHaveBeenCalledWith(NPM_REGISTRY_TIMEOUT_MS);
   });
 
-  it('keeps the unknown row for a non-ok status', async () => {
-    const rows = await lodashRow(() => new Response('{}', { status: 404 }));
+  it('keeps the unknown row for a non-ok status and never reads its body', async () => {
+    const { state, response } = streamed([encode(PACKUMENT)], {}, 500);
+    const rows = await lodashRow(() => response);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ status: 'UNKNOWN', ageInDays: -1 });
+    expect(rows[0]).toMatchObject({ status: 'UNKNOWN', ageInDays: -1, latestVersion: '' });
+    expect(state.pulled).toBe(0);
   });
 });
