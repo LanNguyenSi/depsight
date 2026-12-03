@@ -1,8 +1,10 @@
 // Ingestion guard for the OSV channel: the url of a built advisory comes from
-// the ADVISORY reference of the OSV vulnerability detail, and only when that
-// reference is an http(s) URL. A rejected reference falls back to the
-// https://osv.dev/vulnerability/<id> link, exactly as when no ADVISORY
-// reference exists at all, so the stored row always carries a linkable URL.
+// the first ADVISORY reference of the OSV vulnerability detail, and only when
+// that reference is an http(s) URL. The first ADVISORY reference decides, not
+// the first valid one, and a WEB reference is never the link. A rejected
+// reference falls back to the https://osv.dev/vulnerability/<id> link, exactly
+// as when no ADVISORY reference exists at all, so the stored row always
+// carries a linkable URL.
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 vi.mock('@/lib/github', async () => (await import('./helpers/npm-repo-fixture')).githubMockModule());
@@ -25,6 +27,16 @@ const REFERENCES: Record<string, Array<{ type: string; url: string }>> = {
   'GHSA-relative': [{ type: 'ADVISORY', url: '//evil.example.test/x' }],
   'GHSA-data': [{ type: 'ADVISORY', url: 'data:text/html,<script>alert(1)</script>' }],
   'GHSA-no-adv': [{ type: 'WEB', url: 'https://blog.example.test/post' }],
+  // First ADVISORY rejected, second a valid https URL: the first one decides.
+  'GHSA-first-rejected': [
+    { type: 'ADVISORY', url: 'javascript:alert(1)' },
+    { type: 'ADVISORY', url: 'https://nx.example.test/advisory/second' },
+  ],
+  // Valid WEB reference first, rejected ADVISORY second: the WEB is never the link.
+  'GHSA-web-then-rejected': [
+    { type: 'WEB', url: 'https://blog.example.test/post' },
+    { type: 'ADVISORY', url: 'javascript:alert(1)' },
+  ],
 };
 
 function stubOsv() {
@@ -84,5 +96,26 @@ describe('OSV ingestion keeps only http(s) ADVISORY references', () => {
     expect(urlOf('GHSA-no-adv')).toEqual(['https://osv.dev/vulnerability/GHSA-no-adv']);
     // Nothing anywhere carries a non-http(s) scheme.
     expect(advisories.every((a) => /^https?:\/\//.test(a.url ?? ''))).toBe(true);
+  });
+
+  it('lets the first ADVISORY reference decide, not the first valid one', async () => {
+    stubOsv();
+    loadRepo(SCENARIOS.viteTwoProjects);
+    const { advisories } = await fetchOsvAdvisories('t', 'o', 'r', 'main');
+
+    const urlOf = (ghsaId: string) =>
+      [...new Set(advisories.filter((a) => a.ghsaId === ghsaId).map((a) => a.url))];
+
+    // Rejected first, valid https second: the first ADVISORY reference is the
+    // candidate, so the rejected one takes the fallback and the later valid
+    // ADVISORY reference is never reached.
+    expect(urlOf('GHSA-first-rejected')).toEqual([
+      'https://osv.dev/vulnerability/GHSA-first-rejected',
+    ]);
+    // A valid WEB reference never becomes the link, not even before a rejected
+    // ADVISORY reference.
+    expect(urlOf('GHSA-web-then-rejected')).toEqual([
+      'https://osv.dev/vulnerability/GHSA-web-then-rejected',
+    ]);
   });
 });
