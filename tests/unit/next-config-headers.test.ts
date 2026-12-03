@@ -22,7 +22,7 @@ describe('next.config headers', () => {
     vi.unstubAllEnvs();
   });
 
-  it('sets exactly the three headers on every path, without HSTS or X-Frame-Options', async () => {
+  it('sets exactly the four headers on every path, with HSTS and without X-Frame-Options', async () => {
     const rules = await loadHeaders(undefined);
     expect(rules).toHaveLength(1);
     expect(rules[0].source).toBe('/:path*');
@@ -30,11 +30,21 @@ describe('next.config headers', () => {
       { key: 'Content-Security-Policy', value: `frame-ancestors 'self' ${PILOT}` },
       { key: 'X-Content-Type-Options', value: 'nosniff' },
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+      { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
     ]);
     const keys = rules[0].headers.map((h) => h.key.toLowerCase());
-    expect(keys).not.toContain('strict-transport-security');
+    expect(keys).toContain('strict-transport-security');
     expect(keys).not.toContain('x-frame-options');
   });
+
+  it.each([undefined, '', 'https://a.example.com', 'https://a.example.com https://b.example.com:8443'])(
+    'HSTS is present whatever DEPSIGHT_FRAME_ANCESTORS holds (%#)',
+    async (env) => {
+      const rules = await loadHeaders(env);
+      const hsts = rules[0].headers.find((h) => h.key === 'Strict-Transport-Security');
+      expect(hsts).toEqual({ key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' });
+    },
+  );
 
   it('absent env: self and the pilot origin only', async () => {
     expect(csp(await loadHeaders(undefined))).toBe(`frame-ancestors 'self' ${PILOT}`);
