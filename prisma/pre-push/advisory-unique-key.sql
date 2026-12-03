@@ -18,7 +18,11 @@
 --   * no "Advisory" table yet (fresh database): nothing happens, the push
 --     creates the table and the key;
 --   * no duplicates: nothing is deleted and no Scan row is touched;
---   * the index already exists: nothing happens.
+--   * the index already exists: the first block returns before it reads
+--     "Advisory" at all (the unique key rules out duplicates, so there is
+--     nothing to dedupe), which keeps the routine deploy from scanning the
+--     table or waiting on a lock held on it. Only the first run on a database
+--     without the key scans "Advisory" and holds locks on it until it commits.
 --
 -- For each (scanId, ghsaId, packageName) group one row survives: the most
 -- complete one (a fixedVersion, then a vulnerableRange, then a publishedAt),
@@ -29,6 +33,10 @@
 DO $$
 BEGIN
   IF to_regclass('"Advisory"') IS NULL OR to_regclass('"Scan"') IS NULL THEN
+    RETURN;
+  END IF;
+
+  IF to_regclass('"Advisory_scanId_ghsaId_packageName_key"') IS NOT NULL THEN
     RETURN;
   END IF;
 

@@ -19,12 +19,12 @@ npm run db:push      # Push schema changes (no migrations directory)
 
 The hosted instance is deployed with `docker-compose.traefik.yml`, whose hostnames and external `traefik-public` network belong to that instance; it is not the file to start your own deployment from. A self-hosted instance uses `docker-compose.yml`, see [Self-hosting](configuration.md#self-hosting) and its comparison of the two files ([Which compose file](configuration.md#which-compose-file)).
 
-The hosted instance normally deploys through the relay hook in `.relay.yml`, which builds, runs the schema step (`post_update`), gates on `/api/health` and rolls back when the gate fails (`.relay.yml` sets `rollback: true`). To deploy by hand when the relay is not used, follow the same steps in the order the relay uses them:
+The hosted instance normally deploys through the relay hook in `.relay.yml`, which builds, runs the schema step (`post_update`), gates on `/api/health` and rolls back when the gate fails (`.relay.yml` sets `rollback: true`). To deploy by hand when the relay is not used, follow the steps below. The relay builds, starts the stack with `up -d`, runs the schema step (`post_update`, the `migrate` service) and then gates on the health check. The manual list deliberately migrates before `up -d`: the old app keeps running on the new schema until step 3, instead of the new app starting on the old one.
 
 1. Build the app image: `docker compose -f docker-compose.traefik.yml build --no-cache app`
 2. Apply schema changes with the one-shot `migrate` service: `docker compose -f docker-compose.traefik.yml run --rm -T --build migrate`
 3. Start the stack: `docker compose -f docker-compose.traefik.yml up -d`
-4. Check health against `/api/health` (the target the relay gates on): `docker compose -f docker-compose.traefik.yml exec -T app node -e 'fetch("http://127.0.0.1:3000/api/health").then((r) => process.exit(r.ok ? 0 : 1))'`
+4. Check health against `/api/health` (the target the relay gates on; the probe times out after 9 seconds, so it cannot hang): `docker compose -f docker-compose.traefik.yml exec -T app node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(9000) }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))'`
 
 The manual path has no automatic rollback (only the relay does, via `rollback: true`): to go back, check out the previous commit and repeat the steps, because step 1 rebuilds the app image under the same name and no earlier image is kept for step 3 to start.
 

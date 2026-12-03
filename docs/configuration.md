@@ -358,6 +358,11 @@ not run a bare `prisma db push` against a database that may still hold
 duplicates. The development container (`docker/entrypoint.dev.sh`) calls
 `npm run db:push` too.
 
+The first run on a database without the key scans `Advisory` and holds locks on
+it until it commits, so scan writes wait meanwhile: run it at a quiet moment or
+with `app` stopped. Every later run finds the index and returns at once, without
+reading `Advisory`.
+
 The key stays in place when a deploy is rolled back to an earlier release (the
 relay rolls back after `post_update`, so the SQL has already committed).
 Releases before the key do not collapse repeated Dependabot alerts, so their CVE
