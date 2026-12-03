@@ -120,6 +120,20 @@ describe('deploy wiring', () => {
     expect(schema).toContain(UNIQUE_LINE);
   });
 
+  it('the SQL returns before the dedupe temp table once the unique index exists', () => {
+    const sql = readFileSync(join(ROOT, SQL_FILE), 'utf8');
+    const check = `IF to_regclass('"${INDEX_NAME}"') IS NOT NULL THEN\n    RETURN;\n  END IF;`;
+    const tempTable = sql.indexOf('CREATE TEMP TABLE depsight_dup_advisories');
+    expect(tempTable).toBeGreaterThan(-1);
+    const checkAt = sql.indexOf(check);
+    expect(checkAt, 'the first DO block checks the index name').toBeGreaterThan(-1);
+    expect(checkAt).toBeLessThan(tempTable);
+    // The ApiToken block is a separate DO block after it, so the early return never skips it.
+    const apiTokenBlock = sql.indexOf(`to_regclass('"ApiToken"')`);
+    expect(apiTokenBlock).toBeGreaterThan(tempTable);
+    expect(sql.slice(tempTable, apiTokenBlock)).toContain('$$;');
+  });
+
   it('the SQL creates the index exactly as Prisma generates it for the schema', () => {
     const generated = execFileSync(
       'npx',
@@ -139,10 +153,11 @@ describe('deploy wiring', () => {
   });
 });
 
-function run(args: string[], url: string, bin = 'npx'): { ok: boolean; output: string } {
+function run(args: string[], url: string, bin = 'npx', timeoutMs?: number): { ok: boolean; output: string } {
   try {
     const output = execFileSync(bin, args, {
       cwd: ROOT,
+      timeout: timeoutMs,
       env: { ...process.env, DATABASE_URL: url },
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -188,10 +203,10 @@ describe.skipIf(!BASE_URL)('Advisory key deploy against Postgres', () => {
   }
 
   /** The deploy hook: every prisma command of the relay's post_update, in order. */
-  function runHook(url: string): { ok: boolean; output: string } {
+  function runHook(url: string, timeoutMs?: number): { ok: boolean; output: string } {
     let output = '';
     for (const args of relayPrismaCommands()) {
-      const result = run(args, url);
+      const result = run(args, url, 'npx', timeoutMs);
       output += result.output;
       if (!result.ok) return { ok: false, output };
     }
@@ -362,5 +377,52 @@ describe.skipIf(!BASE_URL)('Advisory key deploy against Postgres', () => {
       }
     },
     240_000,
+  );
+
+  it(
+    'once the key exists the SQL step does not wait for a lock held on Advisory and still hashes ApiToken rows',
+    async () => {
+      const url = urlFor(newSchema('lock'));
+      const schema = new URL(url).searchParams.get('schema') as string;
+      const first = runHook(url);
+      expect(first.ok, first.output).toBe(true);
+
+      const client = new PrismaClient({ datasourceUrl: url });
+      const holder = new PrismaClient({ datasourceUrl: url });
+      const raw = 'dsat_lock_case_raw_token';
+      try {
+        await client.$executeRawUnsafe(
+          `INSERT INTO "User"(id,"githubId","githubLogin","githubToken","updatedAt") VALUES ('u1','1','octo','tok',now())`,
+        );
+        await client.$executeRawUnsafe(
+          `INSERT INTO "ApiToken"(id,"userId",token,name,scope) VALUES ('t1','u1','${raw}','plain','WRITE')`,
+        );
+
+        // A second session keeps ACCESS EXCLUSIVE on Advisory in an open transaction while the
+        // SQL step (the hook's `prisma db execute`) runs. The step is synchronous, so it runs
+        // inside the transaction callback; the spawn timeout is the bound: a step that reads
+        // Advisory blocks on the lock and times out. The following `db push` is not part of the
+        // case: Prisma's own introspection waits on the lock too, and it is not the SQL file.
+        let hook: { ok: boolean; output: string } | undefined;
+        const started = Date.now();
+        await holder.$transaction(
+          async (tx) => {
+            await tx.$executeRawUnsafe(`LOCK TABLE "${schema}"."Advisory" IN ACCESS EXCLUSIVE MODE`);
+            hook = run(relayPrismaCommands()[0], url, 'npx', 60_000);
+          },
+          { timeout: 300_000, maxWait: 30_000 },
+        );
+        expect(hook?.ok, hook?.output).toBe(true);
+        expect(Date.now() - started).toBeLessThan(120_000);
+
+        const rows = await client.$queryRawUnsafe<Array<{ token: string }>>(`SELECT token FROM "ApiToken"`);
+        expect(rows).toHaveLength(1);
+        expect(rows[0].token).toMatch(/^[0-9a-f]{64}$/);
+      } finally {
+        await holder.$disconnect();
+        await client.$disconnect();
+      }
+    },
+    300_000,
   );
 });
