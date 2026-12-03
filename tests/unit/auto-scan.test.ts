@@ -4,7 +4,10 @@
 // runAutoScan itself is not exported — it is invoked by the setTimeout(...,
 // 10_000) that startAutoScan schedules on the way in. Each test uses fake
 // timers, calls startAutoScan(), then advances 10s to trigger exactly one
-// runAutoScan cycle and asserts on the mocked dependencies it drove.
+// runAutoScan cycle and asserts on the mocked dependencies it drove. The
+// startup run first asks prisma.repo.aggregate when the last run was; the
+// default answer in beforeEach is "long ago", so every case that is not about
+// the startup gate still triggers its run.
 //
 // The module keeps mutable singleton state (`timer`, `running`), so each test
 // resets the module registry and re-imports to get a clean instance; the
@@ -19,6 +22,7 @@ const {
   userFindMany,
   repoFindMany,
   repoUpdate,
+  repoAggregate,
   getUserReposMock,
   syncUserReposMock,
   scanRepositoryMock,
@@ -29,6 +33,7 @@ const {
   userFindMany: vi.fn(),
   repoFindMany: vi.fn(),
   repoUpdate: vi.fn(),
+  repoAggregate: vi.fn(),
   getUserReposMock: vi.fn(),
   syncUserReposMock: vi.fn(),
   scanRepositoryMock: vi.fn(),
@@ -43,7 +48,7 @@ const {
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     user: { findMany: userFindMany },
-    repo: { findMany: repoFindMany, update: repoUpdate },
+    repo: { findMany: repoFindMany, update: repoUpdate, aggregate: repoAggregate },
   },
 }));
 vi.mock('@/lib/github', () => ({ getUserRepos: getUserReposMock }));
@@ -55,6 +60,18 @@ vi.mock('@/lib/ci/sync', () => ({ syncAllUserRepos: syncAllUserReposMock }));
 
 const USER = { id: 'user-1', githubLogin: 'acme', githubToken: 'tok-abc' };
 
+// Shape of prisma.repo.aggregate({ _max: { lastScanAttemptAt, lastScannedAt } }).
+function maxOf({ attempt, scanned }: { attempt?: string; scanned?: string }) {
+  return {
+    _max: {
+      lastScanAttemptAt: attempt ? new Date(attempt) : null,
+      lastScannedAt: scanned ? new Date(scanned) : null,
+    },
+  };
+}
+
+let logSpy: ReturnType<typeof vi.spyOn>;
+
 async function loadFreshModule() {
   vi.resetModules();
   const mod = await import('@/lib/cron/auto-scan');
@@ -65,6 +82,7 @@ beforeEach(() => {
   userFindMany.mockReset();
   repoFindMany.mockReset();
   repoUpdate.mockReset();
+  repoAggregate.mockReset();
   getUserReposMock.mockReset();
   syncUserReposMock.mockReset();
   scanRepositoryMock.mockReset();
@@ -79,10 +97,12 @@ beforeEach(() => {
   syncAllUserReposMock.mockResolvedValue({ reposSucceeded: 0, totalRunsIngested: 0 });
   repoFindMany.mockResolvedValue([]);
   repoUpdate.mockResolvedValue({});
+  // Default: the last run is long ago, so the startup run is due.
+  repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-06-01T00:00:00Z', scanned: '2026-06-01T00:00:00Z' }));
 
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-07-01T12:00:00Z'));
-  vi.spyOn(console, 'log').mockImplementation(() => {});
+  logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -310,5 +330,188 @@ describe('auto-scan — SCAN_INTERVAL_MINUTES parsing', () => {
     const { startAutoScan } = await loadFreshModule();
     startAutoScan();
     expect(spy).toHaveBeenCalledWith(expect.any(Function), MAX * 60_000);
+  });
+});
+
+// The startup run is 10 s after start. Fake time is 12:00:00Z, so the check runs
+// at 12:00:10Z; with the default 60 min interval a run at or after 11:00:10Z is
+// "recent". Input combinations of the two timestamps, each its own case; the
+// newest of the two decides.
+describe('auto-scan: startup run gate', () => {
+  const RECENT = '2026-07-01T11:30:00Z'; // 30 min before the check
+  const OLD = '2026-07-01T10:00:00Z'; // 2 h before the check
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function startAndAdvance() {
+    const { startAutoScan } = await loadFreshModule();
+    startAutoScan();
+    await vi.advanceTimersByTimeAsync(10_000);
+  }
+
+  // Second start inside one test: drop the first module's timers and mock
+  // calls and put the clock back, so the check runs at 12:00:10Z again.
+  function restartClock() {
+    vi.clearAllTimers();
+    vi.setSystemTime(new Date('2026-07-01T12:00:00Z'));
+    userFindMany.mockClear();
+    getUserReposMock.mockClear();
+    syncAllUserReposMock.mockClear();
+    repoFindMany.mockClear();
+  }
+
+  function expectSkipped() {
+    expect(userFindMany).not.toHaveBeenCalled();
+    expect(getUserReposMock).not.toHaveBeenCalled();
+    expect(syncAllUserReposMock).not.toHaveBeenCalled();
+    expect(repoFindMany).not.toHaveBeenCalled();
+  }
+
+  function expectRan() {
+    expect(userFindMany).toHaveBeenCalledTimes(1);
+    expect(getUserReposMock).toHaveBeenCalledTimes(1);
+  }
+
+  it('asks for the newest of both timestamps over all repos in one query', async () => {
+    await startAndAdvance();
+
+    expect(repoAggregate).toHaveBeenCalledTimes(1);
+    expect(repoAggregate).toHaveBeenCalledWith({ _max: { lastScanAttemptAt: true, lastScannedAt: true } });
+  });
+
+  it('skips the startup run, with a log line, when the last run is inside the interval', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: RECENT, scanned: RECENT }));
+
+    await startAndAdvance();
+
+    expectSkipped();
+    expect(logSpy).toHaveBeenCalledWith('[auto-scan] Startup sync skipped, last run 30 min ago');
+  });
+
+  it('runs at startup when the last run is older than the interval', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: OLD, scanned: OLD }));
+
+    await startAndAdvance();
+
+    expectRan();
+    expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('Startup sync skipped'));
+  });
+
+  it('runs at startup on a fresh install (no repos, both maxima null)', async () => {
+    repoAggregate.mockResolvedValue(maxOf({}));
+
+    await startAndAdvance();
+
+    expectRan();
+  });
+
+  it('only lastScannedAt set and recent: skips', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ scanned: RECENT }));
+
+    await startAndAdvance();
+
+    expectSkipped();
+  });
+
+  it('only lastScannedAt set and old: runs', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ scanned: OLD }));
+
+    await startAndAdvance();
+
+    expectRan();
+  });
+
+  it('only lastScanAttemptAt set and recent: skips', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: RECENT }));
+
+    await startAndAdvance();
+
+    expectSkipped();
+  });
+
+  it('only lastScanAttemptAt set and old: runs', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: OLD }));
+
+    await startAndAdvance();
+
+    expectRan();
+  });
+
+  it('both set, the attempt old and the success recent (a manual scan): the newer one wins, skips', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: OLD, scanned: RECENT }));
+
+    await startAndAdvance();
+
+    expectSkipped();
+  });
+
+  it('both set, the success old and the attempt recent: the newer one wins, skips', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: RECENT, scanned: OLD }));
+
+    await startAndAdvance();
+
+    expectSkipped();
+  });
+
+  it('a run exactly one interval old is due; one millisecond younger is not', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-07-01T11:00:10.000Z' }));
+    await startAndAdvance();
+    expectRan();
+
+    restartClock();
+    repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-07-01T11:00:10.001Z' }));
+    await startAndAdvance();
+    expectSkipped();
+  });
+
+  it('a newest timestamp after the check time (clock skew) counts as recent: skips and reports 0 min ago', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-07-01T12:05:10Z' })); // 5 min after the check
+
+    await startAndAdvance();
+
+    expectSkipped();
+    expect(logSpy).toHaveBeenCalledWith('[auto-scan] Startup sync skipped, last run 0 min ago');
+  });
+
+  it('runs at startup when the aggregate query fails (fail open) and logs why', async () => {
+    repoAggregate.mockRejectedValue(new Error('database unreachable'));
+
+    await startAndAdvance();
+
+    expectRan();
+    expect(console.warn).toHaveBeenCalledWith(
+      '[auto-scan] Could not read the last run time, running at startup:',
+      'database unreachable',
+    );
+  });
+
+  it('the interval tick after a skipped startup run still runs', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: RECENT, scanned: RECENT }));
+    await startAndAdvance();
+    expectSkipped();
+
+    // The timer was scheduled at start; it fires one full interval after it.
+    await vi.advanceTimersByTimeAsync(60 * 60_000 - 10_000);
+
+    expectRan();
+    // The tick does not consult the startup gate.
+    expect(repoAggregate).toHaveBeenCalledTimes(1);
+  });
+
+  it('SCAN_INTERVAL_MINUTES sets the startup threshold as well as the interval', async () => {
+    vi.stubEnv('SCAN_INTERVAL_MINUTES', '5');
+    // 3 min before the check: inside a 5 min interval, so skipped.
+    repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-07-01T11:57:10Z' }));
+    await startAndAdvance();
+    expectSkipped();
+    expect(logSpy).toHaveBeenCalledWith('[auto-scan] Startup sync skipped, last run 3 min ago');
+
+    // 10 min before the check: older than 5 min, due (the default 60 min would skip it).
+    restartClock();
+    repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-07-01T11:50:10Z' }));
+    await startAndAdvance();
+    expectRan();
   });
 });

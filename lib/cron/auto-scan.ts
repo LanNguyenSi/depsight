@@ -159,12 +159,47 @@ async function runAutoScan() {
   }
 }
 
+/**
+ * Decide whether the run scheduled at startup is due. A run is due when the
+ * newest `max(lastScanAttemptAt, lastScannedAt)` over all repos is older than
+ * the interval, or when there is none (a fresh install). Any failure to read
+ * it counts as due, so a broken query never silences the cron. Returns the
+ * age of the last run in whole minutes when it is not due.
+ */
+async function minutesSinceLastRunIfRecent(): Promise<number | null> {
+  try {
+    const { _max } = await prisma.repo.aggregate({
+      _max: { lastScanAttemptAt: true, lastScannedAt: true },
+    });
+    const times = [_max.lastScanAttemptAt, _max.lastScannedAt]
+      .filter((t): t is Date => t instanceof Date)
+      .map((t) => t.getTime());
+    if (times.length === 0) return null;
+    const age = Date.now() - Math.max(...times);
+    return age < INTERVAL_MS ? Math.floor(Math.max(age, 0) / 60_000) : null;
+  } catch (e) {
+    console.warn('[auto-scan] Could not read the last run time, running at startup:', (e as Error).message);
+    return null;
+  }
+}
+
+async function runStartupScan() {
+  const recent = await minutesSinceLastRunIfRecent();
+  if (recent !== null) {
+    console.log(`[auto-scan] Startup sync skipped, last run ${recent} min ago`);
+    return;
+  }
+  await runAutoScan();
+}
+
 export function startAutoScan() {
   if (timer) return;
   console.log(`[auto-scan] Scheduling every ${INTERVAL_MS / 60_000}min (SCAN_INTERVAL_MINUTES=${process.env.SCAN_INTERVAL_MINUTES ?? '60'})`);
   timer = setInterval(() => void runAutoScan(), INTERVAL_MS);
-  // Run first scan after a short delay to not block startup
-  setTimeout(() => void runAutoScan(), 10_000);
+  // Run the first scan after a short delay to not block startup, but only when
+  // the last run is older than the interval: a restart or crash loop must not
+  // trigger a full GitHub sync for every user each time.
+  setTimeout(() => void runStartupScan(), 10_000);
 
   process.on('SIGTERM', () => {
     if (timer) {
