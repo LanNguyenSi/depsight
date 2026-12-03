@@ -113,10 +113,17 @@ describe('instrumentation register()', () => {
   });
 
   describe('auth environment check', () => {
-    const prodEnv = (secret: string, url: string) => {
+    const prodEnv = (
+      secret: string,
+      url: string,
+      githubId: string = 'Iv1.github-client-id-3x',
+      githubSecret: string = 'github-client-secret-8p',
+    ) => {
       vi.stubEnv('NODE_ENV', 'production');
       vi.stubEnv('NEXTAUTH_SECRET', secret);
       vi.stubEnv('NEXTAUTH_URL', url);
+      vi.stubEnv('GITHUB_CLIENT_ID', githubId);
+      vi.stubEnv('GITHUB_CLIENT_SECRET', githubSecret);
     };
 
     it('exits 1 before the auto-scan starts when the production secret is empty', async () => {
@@ -150,6 +157,19 @@ describe('instrumentation register()', () => {
       expect(startAutoScan).toHaveBeenCalledTimes(1);
     });
 
+    it('exits 1 before the auto-scan starts when the production GitHub pair is blank', async () => {
+      prodEnv('s3cret-value-xyz', 'https://depsight.example.com', '', '   ');
+      const { register } = await import('@/instrumentation');
+      await register();
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(startAutoScan).not.toHaveBeenCalled();
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      expect(logged).toContain('GITHUB_CLIENT_ID');
+      expect(logged).toContain('GITHUB_CLIENT_SECRET');
+      expect(logged).not.toContain('s3cret-value-xyz');
+      expect(logged).not.toContain('github-client-secret-8p');
+    });
+
     it('starts with a warning in production on a localhost URL', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       prodEnv('s3cret-value-xyz', 'http://localhost:3000');
@@ -164,6 +184,8 @@ describe('instrumentation register()', () => {
       vi.stubEnv('NODE_ENV', 'development');
       vi.stubEnv('NEXTAUTH_SECRET', '');
       vi.stubEnv('NEXTAUTH_URL', '');
+      vi.stubEnv('GITHUB_CLIENT_ID', '');
+      vi.stubEnv('GITHUB_CLIENT_SECRET', '   ');
       const { register } = await import('@/instrumentation');
       await register();
       expect(exitSpy).not.toHaveBeenCalled();
