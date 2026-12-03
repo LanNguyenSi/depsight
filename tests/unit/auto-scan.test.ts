@@ -466,6 +466,15 @@ describe('auto-scan: startup run gate', () => {
     expectSkipped();
   });
 
+  it('a newest timestamp after the check time (clock skew) counts as recent: skips and reports 0 min ago', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-07-01T12:05:10Z' })); // 5 min after the check
+
+    await startAndAdvance();
+
+    expectSkipped();
+    expect(logSpy).toHaveBeenCalledWith('[auto-scan] Startup sync skipped, last run 0 min ago');
+  });
+
   it('runs at startup when the aggregate query fails (fail open) and logs why', async () => {
     repoAggregate.mockRejectedValue(new Error('database unreachable'));
 
