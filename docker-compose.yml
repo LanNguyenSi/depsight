@@ -25,8 +25,9 @@ services:
       # The frame-ancestors header is baked into the build, so the extra origins have to reach the
       # build, not the container: compose interpolates this from its own environment (the shell,
       # or the .env file it reads from this directory) and an unset value passes an empty string,
-      # which keeps only the built-in origins. The app's env_file is not read at build time, and a
-      # changed value only takes effect after the image is built again.
+      # which keeps only the built-in origins. The .env file reaches the build only through this
+      # interpolation: the app's env_file is not read at build time, and a changed value only
+      # takes effect after the image is built again.
       args:
         DEPSIGHT_FRAME_ANCESTORS: ${DEPSIGHT_FRAME_ANCESTORS:-}
     ports:

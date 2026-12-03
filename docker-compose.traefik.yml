@@ -20,7 +20,8 @@ services:
       # build, not the container: compose interpolates this from its own environment (the shell,
       # or the .env file it reads from this directory) and an unset value passes an empty string,
       # which keeps only the built-in origins (the project dashboard). The deploy's own build sees
-      # the host's .env; a changed value only takes effect after the image is built again.
+      # the host's .env through this interpolation, not through env_file; a changed value only
+      # takes effect after the image is built again.
       args:
         DEPSIGHT_FRAME_ANCESTORS: ${DEPSIGHT_FRAME_ANCESTORS:-}
     environment:

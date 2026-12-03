@@ -106,6 +106,8 @@ jobs:
         run: shellcheck scripts/*.sh docker/entrypoint.dev.sh
       - name: backup.sh against a stubbed docker
         run: bash scripts/backup.test.sh
+      - name: check-frame-ancestors-image.sh against stubbed docker, curl and npm
+        run: bash scripts/check-frame-ancestors-image.test.sh
       - name: restore.sh against a stubbed docker
         run: bash scripts/restore.test.sh
       - name: docker/entrypoint.dev.sh against stubbed npm and npx
