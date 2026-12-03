@@ -22,6 +22,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # The frame-ancestors header is baked into the build, so the extra origins have to reach the
+      # build, not the container: compose interpolates this from its own environment (the shell,
+      # or the .env file it reads from this directory) and an unset value passes an empty string,
+      # which keeps only the built-in origins. The app's env_file is not read at build time, and a
+      # changed value only takes effect after the image is built again.
+      args:
+        DEPSIGHT_FRAME_ANCESTORS: ${DEPSIGHT_FRAME_ANCESTORS:-}
     ports:
       # Loopback only: a reverse proxy on this host terminates TLS and forwards here.
       - "127.0.0.1:3000:3000"
