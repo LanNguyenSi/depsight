@@ -300,7 +300,7 @@ Roll back: `docker compose -f docker-compose.yml down`, put the old tag (`postgr
 
 ### Response headers
 
-The app sets its own response headers (`Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`) in `next.config.ts`; the Traefik labels add none. It sends no `Strict-Transport-Security` and no `X-Frame-Options`.
+The app sets its own response headers (`Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` and `Strict-Transport-Security: max-age=31536000; includeSubDomains`) in `next.config.ts`; the Traefik labels add none. It sends no `X-Frame-Options`. The `Strict-Transport-Security` header tells a browser to reach the host over HTTPS only for the next year, across every subdomain; a browser ignores the header on a plain-HTTP response, so a self-host on `http://127.0.0.1:3000` is unaffected by it (HSTS is only ever seen over HTTPS, and browsers never apply it to `localhost` or bare IP addresses).
 
 ### Network access
 
