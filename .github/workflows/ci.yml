@@ -106,6 +106,8 @@ jobs:
         run: shellcheck scripts/*.sh docker/entrypoint.dev.sh
       - name: backup.sh against a stubbed docker
         run: bash scripts/backup.test.sh
+      - name: check-frame-ancestors-image.sh against stubbed docker, curl and npm
+        run: bash scripts/check-frame-ancestors-image.test.sh
       - name: restore.sh against a stubbed docker
         run: bash scripts/restore.test.sh
       - name: docker/entrypoint.dev.sh against stubbed npm and npx
@@ -162,3 +164,18 @@ jobs:
         working-directory: mcp
       - run: npm test
         working-directory: mcp
+
+  docker-image-headers:
+    name: Docker image CSP frame-ancestors
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      # The image proof of the build-time CSP: the script builds the image with two probe origins,
+      # starts it with throwaway credentials and no database, asserts the exact frame-ancestors
+      # header on its answers, then builds again with an invalid value and requires the build to
+      # fail with the validator's message. Local tags only, nothing is pushed. The docker build
+      # output carries registry text, so it goes through the stop-commands wrapper like the npm
+      # steps of the other jobs.
+      - name: Build the image twice and read the Content-Security-Policy off the container
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/stop-commands-run.sh" bash scripts/check-frame-ancestors-image.sh
