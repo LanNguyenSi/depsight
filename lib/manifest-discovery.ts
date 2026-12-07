@@ -71,7 +71,7 @@ function collectManifestRefs(entries: TreeEntry[]): ManifestRef[] {
  * zero extra network cost, letting `fetchNpmLockfileResolutions` /
  * `fetchYarnLockfileResolutions` filter their guessed candidate list down to
  * paths already known to exist instead of probing every candidate over the
- * network (task c2ddfe93 — before this, N package.json files meant ~N extra
+ * network (otherwise N package.json files mean ~N extra
  * blind `getContent` probes per lockfile format, most of them 404s). The
  * `composer` list does the same for `collectPhpDepsResolved`, which reads only
  * the composer.lock files listed there.
@@ -238,7 +238,7 @@ export interface UnionedDep {
  * manifests' own `name`). Deduped by package name; a prod occurrence outranks a
  * dev one.
  *
- * `npm:` alias RESOLUTION (decided direction, task 18f6c239): a dependency
+ * `npm:` alias RESOLUTION (of the two options below, resolution won): a dependency
  * declared as `"localName": "npm:realName@range"` installs and resolves
  * `realName`, not `localName` — querying OSV under the local alias key reports
  * advisories for the wrong (and often nonexistent) package while hiding every
@@ -254,10 +254,10 @@ export interface UnionedDep {
  * (Getting the query KEY right here is necessary but not sufficient for
  * never hiding an advisory end-to-end: the lockfile-resolution side needs
  * the matching real-name fix too — see the `NpmLockfileEntry.name`
- * preference in `parseNpmLockfileContentsList`, task 18f6c239 Finding 2, and
- * the floor-approximation caveat on the `ambiguous` fallback in
- * `collectDeps`, Finding 1 — this function alone only guarantees the query
- * is never mis-keyed.)
+ * preference in `parseNpmLockfileContentsList`, and the floor-approximation
+ * caveat on the `ambiguous` fallback in `collectDeps` (a conflicting lockfile's
+ * lowest version is an approximation, not what a project necessarily installs)
+ * — this function alone only guarantees the query is never mis-keyed.)
  *
  * Version collapse (worst-case heuristic; no schema migration — see the
  * per-workspace-provenance follow-up below): if two workspaces pin the same
@@ -279,7 +279,7 @@ export interface UnionedDep {
  * The isDev flag is decided independently: a prod occurrence anywhere clears
  * it, regardless of which spec wins. Per-workspace version reporting needs
  * manifest provenance (a schema migration adding a workspace/manifestPath
- * dimension to Dependency) and is a deliberate follow-up, see task cac1b6fb.
+ * dimension to Dependency) and is a deliberate, still-open follow-up.
  */
 export function unionNpmDeps(manifests: ParsedNpmManifest[]): UnionedDep[] {
   const byName = new Map<string, UnionedDep>();
@@ -447,8 +447,8 @@ export async function detectEcosystem(
       // a truncated tree may be missing lockfiles that exist beyond the cut,
       // and filtering candidates against a partial set could silently skip a
       // real lockfile. A truncated/failed walk leaves this null so
-      // downstream fetchers fall back to blind-probing every candidate, same
-      // as before this task.
+      // downstream fetchers fall back to blind-probing every candidate, which
+      // costs extra requests but cannot miss a lockfile that exists.
       observedLockfilePaths = selectLockfilePaths(tree);
       observedTreeFacts = {
         foreignLockfilePaths: selectForeignLockfilePaths(tree),
@@ -550,18 +550,18 @@ export async function fetchManifestContents(
 // ---- lockfile resolution + ambiguous-fallback shared helpers ---------------
 //
 // Both the npm and yarn.lock parsers below (and their cross-format merge)
-// share the same D-006 conflict handling: a bare package name that resolves
-// to 2+ DISTINCT versions across entries/blocks/maps is dropped from the
-// primary `resolved` map (see the D-006 doc comments on each parser below).
-// Task 18f6c239 Finding 1 fix: on top of that drop, the LOWEST of the
+// share the same conflict handling (ambiguity degrades to the manifest floor):
+// a bare package name that resolves to 2+ DISTINCT versions across
+// entries/blocks/maps is dropped from the primary `resolved` map (see the doc
+// comments on each parser below). On top of that drop, the LOWEST of the
 // conflicting versions is ALSO kept, in a separate `ambiguous` map, so
 // `collectDeps` (lib/cve/osv.ts) has a last-resort fallback for a dependency
 // whose manifest spec carries no usable version EITHER (e.g. `*`, `latest`,
 // `workspace:*`, a git spec whose URL contains no digit). Without this, such a dependency
 // was silently dropped from the OSV scan entirely whenever its lockfile
-// resolution was ambiguous (measured: 0 OSV queries instead of 3 for a small
-// reproduction repo, where the pre-fix docstring's "may over-report via the
-// floor, never silence" claim did not actually hold). D-006 itself is
+// resolution was ambiguous (measured on a small reproduction repo, where the
+// pre-fix docstring's "may over-report via the floor, never silence" claim did
+// not actually hold: no query at all). The precedence itself is
 // unchanged: a usable `resolved` entry, or a usable manifest floor, still
 // always wins over this fallback — see the `??`/floor/`ambiguous` chain in
 // `collectDeps`. The resulting invariant: a declared dependency for which ANY
@@ -574,7 +574,7 @@ export async function fetchManifestContents(
 // fall back to is dropped from the scan, same as any other dep with no
 // usable version anywhere.
 //
-// "Usable manifest floor" (task 7fc55e6f): `collectDeps`
+// "Usable manifest floor": `collectDeps` in `lib/cve/osv.ts`
 // derives the floor by stripping the leading non-digit prefix off the raw
 // manifest spec (e.g. `^2.5.0` -> `2.5.0`). Gating that floor's usability on
 // merely "non-empty" was wrong: a non-semver spec whose text happens to
@@ -591,14 +591,14 @@ export async function fetchManifestContents(
 // pre-fix docstring assumed — a real observed version is preferred whenever
 // one is available. Raising the guard to plain `semver.valid(floor) !== null`
 // would, however, also reject a floor derived from an ordinary, legitimate
-// RANGE spec (`^19`, `~1.2`, `2.x`, `>=1.2` — measured across the pandora
-// corpus: 65/1316 manifest specs, 4.9%, are in this class, all legitimate
-// ranges, zero git refs), since a range's floor-strip is rarely a full
+// RANGE spec (`^19`, `~1.2`, `2.x`, `>=1.2`), a shape that is common in real
+// manifests and always a legitimate range rather than a git ref,
+// since a range's floor-strip is rarely a full
 // `x.y.z`. `collectDeps` therefore tries `semver.validRange` against the RAW
 // spec (not the floor) as a second path before giving up on the floor
 // entirely, and uses `semver.minVersion` of that range as the query version
-// (`^19` -> `19.0.0`) — more precise than the pre-task raw-floor value would
-// have been for the same range. Only a spec that fails BOTH the exact-version
+// (`^19` -> `19.0.0`) — more precise than the raw floor-strip of the same
+// spec would have been. Only a spec that fails BOTH the exact-version
 // and the range check (the git-ref case above, or a malformed/unsupported
 // `npm:` alias — see below) reaches the `ambiguous` fallback or drop. An
 // `npm:real@^2.0.0` alias with a WELL-FORMED `name@range` suffix is resolved
@@ -610,9 +610,9 @@ export async function fetchManifestContents(
 // MALFORMED/unsupported alias form that `unionNpmDeps`'s alias parser can't
 // parse (e.g. a bare `npm:h3` with no `@range` suffix) is passed through
 // unresolved, and can then floor to an invalid, digit-bearing value the same
-// way a git ref does; that residual gap is out of scope for this task (no
-// alias parsing changes here) and is pinned by a test as a known limitation.
-// D-006's ordering is unchanged either way: resolved > usable floor (exact or
+// way a git ref does; that residual gap is out of scope here (no
+// alias parsing changes) and is pinned by a test as a known limitation.
+// The precedence is unchanged either way: resolved > usable floor (exact or
 // range-derived) > ambiguous.
 //
 // Narrow override (on top of this resolution, which stays the baseline): for repos made of
@@ -629,11 +629,11 @@ export async function fetchManifestContents(
 // conditions.
 
 export interface LockfileResolutions {
-  /** name -> single unambiguous resolved version (D-006 semantics, unchanged). */
+  /** name -> single unambiguous resolved version (dropped on disagreement). */
   resolved: Map<string, string>;
   /**
    * name -> LOWEST version observed among 2+ conflicting entries recorded
-   * for that name (task 18f6c239 Finding 1). Populated only for names
+   * for that name (the last-resort fallback). Populated only for names
    * dropped from `resolved` by the conflict rule; a name present in
    * `resolved` may still carry a stale/unused `ambiguous` entry too (e.g.
    * from a same-format conflict that a different format's agreement later
@@ -737,7 +737,7 @@ interface NpmLockfileEntry {
    * `"node_modules/myLodash": { "name": "lodash-es", "version": "4.17.21" }`
    * — the key's last path segment is the LOCAL alias, not the installed
    * package. See the `entry.name` preference in the lockfileVersion 2/3
-   * branch of `parseNpmLockfileContentsList` below (task 18f6c239 Finding 2).
+   * branch of `parseNpmLockfileContentsList` below (aliased lockfile entries).
    */
   name?: string;
 }
@@ -775,8 +775,8 @@ export function discoverLockfilePaths(manifestPaths: string[]): string[] {
  *
  * The map is keyed by bare package name across ALL entries and ALL content
  * strings in `contents`, not per manifest/workspace (same simplification as
- * `parseYarnLockfileContentsList`; see task cac1b6fb for the per-workspace
- * provenance follow-up). A workspace-nested entry
+ * `parseYarnLockfileContentsList`; the per-workspace provenance that would
+ * replace it is a deliberate follow-up). A workspace-nested entry
  * (`packages/a/node_modules/glob`) collapses onto the same bare name as a
  * top-level hoisted entry (`node_modules/glob`), and — critically — so does a
  * deeply-nested transitive under a DIFFERENT package's tree
@@ -784,10 +784,10 @@ export function discoverLockfilePaths(manifestPaths: string[]): string[] {
  * different versions, and there is no per-manifest scoping here to
  * disambiguate which entry is "the" resolution for a declared dependency.
  *
- * Per orchestrator decision D-006 (ambiguity degrades to the manifest floor,
- * everywhere — this path is now aligned with `parseYarnLockfileContentsList`,
- * closing the exception that used to be documented here, task 18f6c239): when
- * a bare name resolves to more than one DISTINCT version across
+ * Ambiguity degrades to the manifest floor, everywhere — this path is now
+ * aligned with `parseYarnLockfileContentsList`, closing the exception that
+ * used to be documented here (this parser used to keep a guess of its own):
+ * when a bare name resolves to more than one DISTINCT version across
  * entries/content strings, that name is dropped from the map entirely, rather
  * than guessing via lowest-wins (which can pick an unrelated, wrong
  * resolution and silently clear a real advisory — measured on depsight's own
@@ -799,30 +799,30 @@ export function discoverLockfilePaths(manifestPaths: string[]): string[] {
  * pre-lockfile-resolution behaviour — unless `mergeLockfileResolutions`' one-
  * sided rule finds an unambiguous resolution from the OTHER lockfile format
  * (the drop is not propagated as a cross-format poison set; per-format
- * ambiguity provenance is part of the cac1b6fb follow-up).
+ * ambiguity provenance is a deliberate follow-up).
  *
- * The return value pairs that `resolved` map with an `ambiguous` one (task
- * 18f6c239 Finding 1) — see the shared-helpers banner above
+ * The return value pairs that `resolved` map with an `ambiguous` one (the
+ * last-resort fallback) — see the shared-helpers banner above
  * `LockfileResolutions` for the full ambiguous-fallback rationale (including
- * what counts as a "usable" floor, task 7fc55e6f) and the D-006 ordering
- * invariant that `collectDeps` (`lib/cve/osv.ts`) applies when consuming it.
+ * what counts as a "usable" floor) and the precedence invariant that
+ * `collectDeps` (`lib/cve/osv.ts`) applies when consuming it.
  * The resulting invariant: a declared dependency for which ANY USABLE version
  * information exists anywhere (lockfile, an exact-or-range-parseable manifest
  * spec, or an `ambiguous` entry) always produces an OSV query; a usable
  * `resolved` entry or manifest floor still always wins over the `ambiguous`
- * fallback. The one documented exception (task 7fc55e6f): a digit-bearing
- * spec that parses as neither a real semver version nor a semver range (a
+ * fallback. The one documented exception (see the usable-floor rule): a
+ * digit-bearing spec that is neither a valid version nor a valid range (a
  * git ref, an unsupported `npm:` alias form) with no `ambiguous` entry to
  * fall back to is dropped from the scan.
  *
- * Also resolves npm's ALIASED installs (task 18f6c239 Finding 2): in the
+ * Also resolves npm's ALIASED installs, the lockfile side of `unionNpmDeps`: in the
  * lockfileVersion 2/3 `packages` map, an aliased entry carries the real
  * package's `name` field (e.g. `"node_modules/myLodash": { "name":
  * "lodash-es", ... }`) — see the `NpmLockfileEntry.name` doc comment above.
  * That real name is preferred over the key-derived one so an aliased install
- * and a direct install of the same real package register (and, per D-006,
- * conflict) under the SAME name, matching the manifest-side alias resolution
- * in `unionNpmDeps`.
+ * and a direct install of the same real package register (and, on a version
+ * disagreement, conflict) under the SAME name, matching the manifest-side
+ * alias resolution in `unionNpmDeps`.
  *
  * Malformed JSON entries are skipped gracefully.
  *
@@ -864,7 +864,7 @@ export function parseNpmLockfileContentsList(contents: string[]): LockfileResolu
         // package — losing the resolution, and (the security-relevant case)
         // letting a direct, safe install of the same real package silently
         // absorb the OSV query while the vulnerable aliased install is never
-        // queried at all (task 18f6c239 Finding 2).
+        // queried at all (the aliased copy can be the vulnerable one).
         const name = entry.name || key.split('node_modules/').pop();
         if (!name) continue;
         tracker.record(name, entry.version);
@@ -909,14 +909,14 @@ export function npmLockfileFetchPaths(
  * found or all fail to parse; the caller must fall back to the manifest-floor
  * behaviour in that case.
  *
- * `observedLockfilePaths` (task c2ddfe93, dedup of blind probes): when the
+ * `observedLockfilePaths` (dedup of the blind probes): when the
  * caller already knows (from `EcosystemInfo.observedLockfilePaths.npm`,
  * itself derived from `detectEcosystem`'s single git-tree walk) exactly which
  * `package-lock.json` paths exist in the repo, pass that list here so the
  * candidate paths from `discoverLockfilePaths` are filtered down to only the
  * ones known to exist before hitting the network — instead of probing every
  * co-located candidate and eating a 404 for each one that doesn't exist.
- * `undefined`/`null` (the default) preserves the pre-task blind-probe
+ * `undefined`/`null` (the default) keeps the blind-probe
  * behaviour: every candidate is fetched, existence unknown ahead of time.
  */
 export async function fetchNpmLockfileResolutions(
@@ -938,8 +938,8 @@ export async function fetchNpmLockfileResolutions(
 
 // ---- yarn.lock (v1 classic) resolver ---------------------------------------
 //
-// pnpm-lock.yaml is deliberately NOT covered here (task 3d20798a-0891-4dc6-
-// b47c-5f259acff37e, scope cut from 2e68c0ab). Rationale: pnpm-lock.yaml is
+// pnpm-lock.yaml is deliberately NOT covered here (a scope cut, not an
+// oversight). Rationale: pnpm-lock.yaml is
 // real YAML, and its shape changed materially across pnpm v7/v8/v9 (v9 split
 // the top-level `packages`/`snapshots` maps and reworked import structure).
 // A robust regex/indent parse across all three generations is not achievable
@@ -947,10 +947,10 @@ export async function fetchNpmLockfileResolutions(
 // with NO YAML/TOML library dependency (see the uv.lock/poetry.lock TOML
 // parser in lib/manifests/python.ts, which is regex-based for the same
 // reason). Introducing a YAML dependency just for this one lockfile was
-// judged not worth it. As of 2026-08, no repo in the scanned corpus was
-// observed using pnpm — an observation at that date, not a guarantee for the
+// judged not worth it. A one-off look at the scanned corpus found no repo
+// using pnpm — an observation at one point in time, not a guarantee for the
 // future. Deferred; the manifest-floor fallback still applies for pnpm repos
-// (same behaviour as before this task).
+// (the same fallback a missing or unparsable lockfile already gives).
 
 /**
  * Discover the `yarn.lock` paths that should be fetched for a given set of
@@ -1057,7 +1057,7 @@ function parseYarnDescriptors(header: string): string[] {
  * A berry lockfile is detected via that `__metadata:` marker and skipped
  * whole for that content string, so it degrades to the manifest floor rather
  * than being mis-parsed as v1. This is a deliberate, documented deferral:
- * berry adoption is comparatively rare and out of scope for this task. As a
+ * berry adoption is comparatively rare in the wild. As a
  * second, independent line of defense, berry's own `version: x.y.z` field
  * syntax (colon, unquoted) never matches this parser's v1 `version "x.y.z"`
  * regex anyway, so even a missed/bypassed marker check degrades to an empty
@@ -1065,15 +1065,15 @@ function parseYarnDescriptors(header: string): string[] {
  *
  * The map is keyed by bare package name across ALL blocks and ALL content
  * strings in `contentsList`, not per manifest/workspace (same simplification
- * as `parseNpmLockfileContentsList`; see task cac1b6fb for the per-workspace
- * provenance follow-up). Two unrelated blocks can legitimately resolve the
+ * as `parseNpmLockfileContentsList`; that per-workspace provenance is a
+ * deliberate follow-up). Two unrelated blocks can legitimately resolve the
  * same bare name to different versions (e.g. a `glob@^7.x` transitive pin
  * from one package's tree alongside a `glob@^10.x` direct pin declared by the
  * manifest) — there is no per-manifest scoping here to disambiguate which
  * block is "the" resolution for the declared dep.
  *
- * Per orchestrator decision D-006 (ambiguity degrades to the manifest floor,
- * everywhere): when a bare name resolves to more than one DISTINCT version
+ * Ambiguity degrades to the manifest floor, everywhere: when a bare name
+ * resolves to more than one DISTINCT version
  * across blocks/content strings, that name is dropped from the map entirely,
  * rather than guessing via lowest-wins (which can pick an unrelated, wrong
  * resolution) or semver-range intersection (explicitly deferred, not
@@ -1083,13 +1083,13 @@ function parseYarnDescriptors(header: string): string[] {
  * independently resolves that name, in which case `mergeLockfileResolutions`'
  * one-sided rule uses that resolution (the drop is not propagated as a
  * cross-format poison set; per-format ambiguity provenance is part of the
- * cac1b6fb follow-up). It never trusts a resolution that can't be tied
+ * deliberate follow-up). It never trusts a resolution that can't be tied
  * unambiguously to one version, at the cost of occasionally under-using a
  * genuinely-available exact resolution when two unrelated blocks happen to
  * share a bare name.
  *
- * The return value pairs that `resolved` map with an `ambiguous` one (task
- * 18f6c239 Finding 1), same shared mechanism as `parseNpmLockfileContentsList`
+ * The return value pairs that `resolved` map with an `ambiguous` one (the
+ * last-resort fallback), same shared mechanism as `parseNpmLockfileContentsList`
  * — see the shared-helpers banner above `LockfileResolutions` for the full
  * ambiguous-fallback rationale.
  *
@@ -1146,7 +1146,7 @@ export function parseYarnLockfileContentsList(contentsList: string[]): LockfileR
  * caller must fall back to the manifest-floor / npm-lockfile behaviour in
  * that case.
  *
- * `observedLockfilePaths` (task c2ddfe93, dedup of blind probes): mirrors the
+ * `observedLockfilePaths` (dedup of the blind probes): mirrors the
  * parameter of the same name on `fetchNpmLockfileResolutions` — when the
  * caller already knows (from `EcosystemInfo.observedLockfilePaths.yarn`)
  * exactly which `yarn.lock` paths exist, pass that list to fetch only those
@@ -1154,7 +1154,7 @@ export function parseYarnLockfileContentsList(contentsList: string[]): LockfileR
  * case where the reduction matters most: a repo using npm (or with no JS
  * lockfile at all) has ZERO yarn.lock paths, so this drops the entire yarn
  * discovery pass's network calls to zero instead of one 404 per candidate.
- * `undefined`/`null` (the default) preserves the pre-task blind-probe
+ * `undefined`/`null` (the default) keeps the blind-probe
  * behaviour.
  */
 export async function fetchYarnLockfileResolutions(
@@ -1181,12 +1181,12 @@ export async function fetchYarnLockfileResolutions(
  * stray committed lockfile left over from a package-manager migration) is
  * still handled deterministically.
  *
- * `resolved` merge semantics follow the pre-18f6c239 shape with one
- * deliberate tightening: inputs are re-run through the shared tracker, so a
+ * `resolved` merge semantics follow what both parsers already produce, with
+ * one deliberate tightening: inputs are re-run through the shared tracker, so a
  * version without any digit (e.g. a hand-crafted `latest`) is filtered from
  * the merged `resolved` map — strictly safer, as both parsers pre-filter the
- * same way. Otherwise (see the `ambiguous` paragraph below): per orchestrator
- * decision D-006 (ambiguity degrades to the manifest floor, everywhere), a
+ * same way. Otherwise (see the `ambiguous` paragraph below): ambiguity
+ * degrades to the manifest floor, everywhere, so a
  * name present in only ONE input's `resolved` map uses that map's version
  * as-is. A name present in MORE THAN ONE input's `resolved` map is kept ONLY
  * when all the versions AGREE; when they DISAGREE, the name is dropped from
@@ -1204,7 +1204,7 @@ export async function fetchYarnLockfileResolutions(
  * npm one. Dropping to the floor on disagreement is conservative in the
  * false-negative direction regardless of which lockfile is actually stale.
  *
- * `ambiguous` (task 18f6c239 Finding 1, additive): the merged `ambiguous` map
+ * `ambiguous` (additive on top of that drop): the merged `ambiguous` map
  * unions every input's own `ambiguous` entries AND every name this merge
  * itself drops from `resolved` on cross-format disagreement, keeping the
  * LOWEST version recorded per name across all of those sources — the same
