@@ -484,7 +484,7 @@ export function repoWideNpmEntries(
       // usable floor is `manifestFloor` (above, plus the `<=x` bound from
       // `manifestQueryVersions`); only when it yields nothing does the
       // `ambiguous` map (or, failing that, an empty string that drops the dep)
-      // apply. D-006 ordering is unchanged: resolved > usable floor (exact or
+      // apply. The precedence is fixed: resolved > usable floor (exact or
       // range-derived) > ambiguous.
       const resolvedVersion = lockfileResolutions.get(name);
       if (resolvedVersion !== undefined) return [{ name, version: resolvedVersion }];
@@ -764,23 +764,23 @@ function raisedNpmVersion(
  * For npm: the resolved version from `package-lock.json` or `yarn.lock` (v1
  * classic) is used when available (eliminating false positives where the
  * lockfile has upgraded past the advisory range); the two formats are merged
- * agreement-or-floor per D-006 (see `mergeLockfileResolutions`): a name in
+ * agreement-or-floor (see `mergeLockfileResolutions`): a name present in
  * only one lockfile uses that version, a name in both is kept only when they
  * agree, and on disagreement the name is dropped so the manifest floor is
- * used for it. Falls back to stripping the leading range operator from the
- * manifest spec (the previous floor behaviour) when no lockfile entry is
- * found, so existing repos without lockfiles do not regress. That floor is
- * usable as an exact version only when it parses as a real semver version
- * (`semver.valid(floor) !== null`, task 7fc55e6f):
+ * used for it (the ambiguous-map lowest is only a last resort, see below).
+ * It falls back to stripping the leading range operator from the manifest
+ * spec (the previous floor behaviour) when no lockfile entry is found, so
+ * existing repos without lockfiles do not regress. That floor is usable as an
+ * exact version only when `semver.valid(floor) !== null`:
  * a non-semver spec whose text happens to contain a digit (e.g. a git spec
  * `github:acme/widget2#main`) strips down to a non-empty but meaningless
  * value (`2#main`) that must NOT count as a usable exact version. Measured
  * against api.osv.dev/v1/querybatch: such a value is NOT silently unmatchable
  * — OSV returns an ARBITRARY, unfiltered result set for a version string it
- * cannot interpret (`lodash@"2#main"` returned 5 vulns in the same batch
- * where `lodash@"999.0.0"` returned 0 and a real resolved version returned
- * the correct 10), because `fetchOsvAdvisories` maps every vuln OSV returns
- * for a query with no further local version filtering. So a garbage floor
+ * cannot interpret (one package's unparseable version returned advisories
+ * that a version above every affected range did not, while the real version
+ * returned the right set), because `fetchOsvAdvisories` maps every vuln
+ * OSV returns for a query with no further local version filtering. So a garbage floor
  * risks arbitrary OVER-reporting for that dep, not silence — a real observed
  * version is preferred whenever one is available. When the floor doesn't
  * parse as an exact version, a declared RANGE still gets its own precise
@@ -789,17 +789,17 @@ function raisedNpmVersion(
  * x.y.z), `semver.minVersion(versionSpec)` supplies the range's lowest
  * version (`^19` -> `19.0.0`) as the query version; a spec that opens with
  * `<`, `<=` or `>` always takes this path, never the stripped bound
- * (`manifestFloor`). This is more precise than the pre-task raw-floor value
- * would have been for the same range. Only when
+ * (`manifestFloor`). The range's own lowest version is more precise than the
+ * floor-strip of the same spec would have been. Only when
  * NEITHER the exact-floor nor the range path yields anything (a git ref, a
  * malformed/unsupported `npm:` alias, or a genuinely version-free spec like
  * `*`/`latest`/`workspace:*`) does collection fall back to the dep's
- * `ambiguous`-map entry as a final, last-resort fallback (task 18f6c239
- * Finding 1): the lowest version observed among the lockfile's conflicting
- * resolutions for that name, if any — see the shared-helpers banner above
+ * `ambiguous`-map entry as a final, last-resort fallback: the lowest version
+ * observed among the lockfile's conflicting resolutions for that name, if any
+ * — see the shared-helpers banner above
  * `LockfileResolutions` in manifest-discovery.ts for the full
- * ambiguous-fallback rationale and the D-006 ordering invariant (unchanged
- * here: resolved > usable floor (exact or range-derived) > ambiguous). The
+ * ambiguous-fallback rationale and the ordering invariant (the same here:
+ * resolved > usable floor (exact or range-derived) > ambiguous). The
  * resulting invariant: a declared dependency for which ANY USABLE version
  * information exists anywhere (lockfile, an exact or range-parseable
  * manifest spec, or an ambiguous lockfile entry) always produces an OSV
@@ -899,12 +899,12 @@ async function collectDeps(
   owner: string,
   repo: string,
   manifestPaths: string[],
-  // Lockfile paths OBSERVED during detectEcosystem's git-tree walk (task
-  // c2ddfe93), threaded through from EcosystemInfo.observedLockfilePaths so
-  // the npm/yarn lockfile fetchers below probe only paths known to exist
-  // instead of blindly guessing every co-located candidate. `undefined`/null
-  // (e.g. when the tree walk fell back to a root-only probe) preserves the
-  // pre-task blind-probe behaviour.
+  // Lockfile paths OBSERVED during detectEcosystem's git-tree walk, threaded
+  // through from EcosystemInfo.observedLockfilePaths so the npm/yarn lockfile
+  // fetchers below probe only paths known to exist instead of blindly guessing
+  // every co-located candidate. `undefined`/null (e.g. when the tree walk fell
+  // back to a root-only probe) keeps the blind probe of every co-located
+  // candidate, which costs extra requests.
   observedLockfilePaths?: ObservedLockfilePaths | null,
   // Further facts of the same tree walk (foreign lockfile kinds, manifest cap),
   // used only by the narrow npm override. `undefined`/null means the walk was
