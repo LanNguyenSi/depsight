@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-07T13:16:30Z, `license-classification.md` and `rescan-and-staleness.md` re-verified after the npm license scanner stopped reading the repository's own license: the repo-level entry, its `classifyLicense` call and the GitHub license lookup with its 404/degraded handling are gone, so both docs drop those claims; the npm classify call and the outer 403 are re-pointed.
 - 2026-12-07T11:39:44Z, re-stamp of the same three docs after a second comment-only edit weakened three comment claims (blind lockfile probing, the ambiguous fallback); no doc claim depends on them and the cited anchors still resolve.
 - 2026-12-07T11:38:02Z, re-stamp of `cve-channel-merge-and-scores.md`, `rescan-and-staleness.md` and `dependency-age-scanning.md` after comment-only edits in the OSV and lockfile sources (run labels and run-file ids removed, line counts kept): no claim changed and every cited anchor still resolves at its line.
 - 2026-12-07T07:26:23Z, re-stamped rescan-and-staleness.md after the compose guard folds implicit compose names and refuses "_" in database network keys, and the deploy-gate paragraph names agent-relay's retry settings (`docs/configuration.md` compose-guard and deploy-gate paragraphs only). The doc takes only the `SCAN_INTERVAL_MINUTES` row from that file (default 60, whole number 1 to 35791, else exit 1), which is unchanged; content unchanged.

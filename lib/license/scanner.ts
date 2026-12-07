@@ -22,7 +22,7 @@ export async function scanLicenses(
 
   try {
     // A source that cannot be read (revoked token, outage) must not look like
-    // "read, no manifests / no license file"; see lib/scan/degraded.ts.
+    // "read, no manifests"; see lib/scan/degraded.ts.
     const { value: result, degraded } = await trackDegraded(() =>
       detectLicenses(accessToken, repo.owner, repo.name, repo.defaultBranch),
     );

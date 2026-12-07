@@ -22,15 +22,7 @@ const registry = vi.hoisted(() => ({
 
 vi.mock('@/lib/github', () => ({
   createGitHubClient: () => ({
-    rest: {
-      licenses: {
-        // A repository without a license file answers 404: nothing to find, and
-        // no repository-level entry joins the license result.
-        getForRepo: async () => {
-          throw Object.assign(new Error('Not Found'), { status: 404 });
-        },
-      },
-    },
+    rest: {},
   }),
 }));
 

@@ -13,7 +13,7 @@ import { collectPythonDeps, fetchPythonLockfileResolutions } from '@/lib/manifes
 
 vi.mock('@/lib/github', () => ({
   createGitHubClient: () => ({
-    rest: { licenses: { getForRepo: vi.fn(async () => ({ data: { license: null } })) } },
+    rest: {},
   }),
 }));
 
