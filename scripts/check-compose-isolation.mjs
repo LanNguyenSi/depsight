@@ -25,7 +25,14 @@
 // plugin and no running daemon. Exit 0 = all checks pass, 1 = a check failed, 2 = a file
 // could not be resolved.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -745,7 +752,19 @@ function runCheck() {
 
 // The entry point: `node scripts/check-compose-isolation.mjs [dir]`. A test that imports the
 // helpers gets the declarations above and nothing else, so it needs no docker CLI and cannot
-// change a verdict.
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runCheck();
+// change a verdict. Both sides of the comparison are real paths: Node reports `import.meta.url`
+// as the realpath of this module while `process.argv[1]` is the path as typed, so a symlink
+// anywhere in what was typed (a symlinked script file, a symlinked directory, the macOS /tmp
+// alias) would make the comparison false and the check would never run, quietly with exit 0.
+// A `process.argv[1]` that `realpathSync` cannot resolve falls back to `resolve` for that side.
+if (process.argv[1] !== undefined) {
+  let mainPath;
+  try {
+    mainPath = realpathSync(process.argv[1]);
+  } catch {
+    mainPath = resolve(process.argv[1]);
+  }
+  if (mainPath === realpathSync(fileURLToPath(import.meta.url))) {
+    runCheck();
+  }
 }

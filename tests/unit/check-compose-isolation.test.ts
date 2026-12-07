@@ -77,6 +77,20 @@ function runGuard(dir: string, extraEnv: Record<string, string> = {}) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+// The guard run as `node <scriptPath> <dir>`, where `scriptPath` may be a symlink into
+// scripts/ or a symlink to the script file, to pin the entry point on the path as typed.
+// Same spawn style as runGuard.
+function runGuardAt(scriptPath: string, dir: string) {
+  const result = spawnSync('nice', ['-n', '15', 'node', scriptPath, dir], {
+    env: { ...process.env },
+    encoding: 'utf8',
+    timeout: 60_000,
+    killSignal: 'SIGKILL',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
 // Replace the first occurrence of `from`; a mutation whose anchor vanished throws.
 const replaceFirst =
   (from: string, to: string): Mutation =>
@@ -1458,7 +1472,7 @@ describeIfCompose('the folded implicit names and the underscore network keys, on
     expect(result.status).toBe(1);
   });
 
-  it('passes on the capital I with a dot above, which no case-insensitive filesystem merges', () => {
+  it('passes on the capital I with a dot above, which APFS keeps distinct (measured)', () => {
     const dir = fixture(null);
     fs.writeFileSync(
       path.join(dir, `docker-compose.overr${DOTTED_CAPITAL_I}de.yml`),
@@ -1497,5 +1511,47 @@ describeIfCompose('the folded implicit names and the underscore network keys, on
     expect(result.stderr).not.toContain('whose key holds "_"');
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
+  });
+});
+
+// The entry point asks whether it is the main module, and Node reports `import.meta.url` as the
+// realpath of the module while `process.argv[1]` is the path as typed. A comparison of the path
+// as typed against a realpath is false for every symlink in the typed path (a symlinked script
+// file, a symlinked directory, the macOS /tmp alias), and the guard then runs no check at all:
+// exit 0, no output, so CI reads a pass. Both cases run the guard on a fixture that must fail.
+describeIfCompose('the guard run through a symlinked path', () => {
+  const IMPLICIT_NAME = 'docker-compose.override.yml';
+
+  // A fixture whose root holds a plain override file: the one failure is that entry.
+  const failingFixture = (): string => {
+    const dir = fixture(null);
+    fs.writeFileSync(path.join(dir, IMPLICIT_NAME), 'services: {}\n');
+    return dir;
+  };
+
+  const expectOverrideFailure = (result: ReturnType<typeof runGuardAt>) => {
+    expect(result.stderr).toContain(`${IMPLICIT_NAME}: ${IMPLICIT_MESSAGE}`);
+    expect(result.stderr).toContain('compose isolation check failed (1)');
+    expect(result.status).toBe(1);
+  };
+
+  it('runs on a symlinked directory that holds the script', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'depsight-compose-guard-symlink-dir-'));
+    tmpDirs.push(tmp);
+    const linkDir = path.join(tmp, 'scripts-link');
+    fs.symlinkSync(path.join(ROOT, 'scripts'), linkDir, 'dir');
+    const result = runGuardAt(path.join(linkDir, 'check-compose-isolation.mjs'), failingFixture());
+    expect(result.stdout).not.toContain('compose isolation check passed');
+    expectOverrideFailure(result);
+  });
+
+  it('runs on a symlink to the script file itself', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'depsight-compose-guard-symlink-file-'));
+    tmpDirs.push(tmp);
+    const linkFile = path.join(tmp, 'compose-guard.mjs');
+    fs.symlinkSync(GUARD, linkFile, 'file');
+    const result = runGuardAt(linkFile, failingFixture());
+    expect(result.stdout).not.toContain('compose isolation check passed');
+    expectOverrideFailure(result);
   });
 });
