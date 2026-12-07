@@ -77,6 +77,20 @@ function runGuard(dir: string, extraEnv: Record<string, string> = {}) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
+// The guard run as `node <scriptPath> <dir>`, where `scriptPath` may be a symlink into
+// scripts/ or a symlink to the script file, to pin the entry point on the path as typed.
+// Same spawn style as runGuard.
+function runGuardAt(scriptPath: string, dir: string) {
+  const result = spawnSync('nice', ['-n', '15', 'node', scriptPath, dir], {
+    env: { ...process.env },
+    encoding: 'utf8',
+    timeout: 60_000,
+    killSignal: 'SIGKILL',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
 // Replace the first occurrence of `from`; a mutation whose anchor vanished throws.
 const replaceFirst =
   (from: string, to: string): Mutation =>
@@ -1297,5 +1311,247 @@ describeIfCompose('check-compose-isolation guard', () => {
       expect(result.stderr).not.toContain('with POSTGRES_PASSWORD');
       expect(result.stderr).not.toContain('DATABASE_URL does not come from');
     });
+  });
+});
+
+// Two rules judge a directory entry or a network key rather than a resolved document, so the
+// guard exports them (isImplicitComposeName and networkKeyProblem) and these cases call the two
+// functions directly: they pin both verdicts on any machine, with or without the docker CLI,
+// and the guard's own run (above and below) calls the same two functions.
+const { isImplicitComposeName, networkKeyProblem } =
+  await import('../../scripts/check-compose-isolation.mjs');
+
+// A name with a lookalike letter is written through escapes so this file holds no such byte:
+// U+017F is the Latin small long s, U+212A the Kelvin sign (which stands for the k it
+// replaces), U+0131 the dotless i, U+0130 the capital I with a dot above, U+0435 the Cyrillic ie.
+const LONG_S = '\u017F';
+const KELVIN = '\u212A';
+const DOTLESS_I = '\u0131';
+const DOTTED_CAPITAL_I = '\u0130';
+const CYRILLIC_IE = '\u0435';
+const PROD_PLAIN = 'docker-compose.yml';
+const IMPLICIT_MESSAGE =
+  'exists in the repo root: docker compose without -f (a command typed by hand or written in a ' +
+  'script; the make prod and make prod-down targets pin -f docker-compose.yml) prefers or merges ' +
+  'it, and this check never reads it';
+
+describe('the implicit compose file name fold', () => {
+  const spellings: Array<[string, boolean]> = [
+    ['docker-compose.override.yml', true],
+    ['Docker-Compose.Override.yml', true],
+    ['COMPOSE.YAML', true],
+    [`docker-compo${LONG_S}e.override.yml`, true],
+    [`compo${LONG_S}e.yaml`, true],
+    [`doc${KELVIN}er-compose.override.yml`, true],
+    [`docker-compose.overr${DOTLESS_I}de.yml`, true],
+    [`docker-compose.overr${DOTTED_CAPITAL_I}de.yml`, false],
+    ['docker-compose.override.yml.orig', false],
+    [`docker-compos${CYRILLIC_IE}.override.yml`, false],
+  ];
+
+  for (const [name, expected] of spellings) {
+    const lookalikes = [...name]
+      .filter((c) => (c.codePointAt(0) as number) > 127)
+      .map((c) => `U+${(c.codePointAt(0) as number).toString(16).toUpperCase()}`)
+      .join(' and ');
+    it(`judges ${name} (${lookalikes || 'plain ASCII'}) ${
+      expected ? 'as an implicit compose file name' : 'as no implicit compose file name'
+    }`, () => {
+      expect(isImplicitComposeName(name)).toBe(expected);
+    });
+  }
+
+  it('folds a long-s name by uppercasing first, because toLowerCase alone leaves it alone', () => {
+    const longS = `docker-compo${LONG_S}e.override.yml`;
+    expect(longS.toLowerCase()).not.toBe('docker-compose.override.yml');
+    expect(longS.toUpperCase().toLowerCase()).toBe('docker-compose.override.yml');
+    expect(isImplicitComposeName(longS)).toBe(true);
+  });
+
+  it('keeps every verdict the plain lower-case comparison already gave', () => {
+    // The Kelvin sign and the plain case variants were refused before the fold; the fold must
+    // not lose them, and it must not add the spelling of the capital I with a dot above.
+    expect(isImplicitComposeName(`doc${KELVIN}er-compose.override.yml`)).toBe(
+      isImplicitComposeName('docker-compose.override.yml'),
+    );
+    expect(isImplicitComposeName('COMPOSE.YAML')).toBe(isImplicitComposeName('compose.yaml'));
+    expect(isImplicitComposeName(`docker-compose.overr${DOTTED_CAPITAL_I}de.yml`)).toBe(false);
+  });
+
+  it('refuses all seven implicit names, so the fold cannot narrow the set it compares against', () => {
+    for (const name of [
+      'compose.yaml',
+      'compose.yml',
+      'docker-compose.yaml',
+      'compose.override.yaml',
+      'compose.override.yml',
+      'docker-compose.override.yaml',
+      'docker-compose.override.yml',
+    ]) {
+      expect(isImplicitComposeName(name)).toBe(true);
+    }
+  });
+});
+
+describe('the database network key rule', () => {
+  const keys: Array<[string, boolean, string]> = [
+    ['default', false, 'a key the shipped files use'],
+    ['db-internal', false, 'a shipped key, hyphen not underscore'],
+    ['traefik-public', false, 'a shipped key, hyphen not underscore'],
+    ['x_default', true, 'an underscore in the middle'],
+    ['db_internal', true, 'the underscore spelling of a shipped key'],
+    ['_default', true, 'a leading underscore'],
+    ['default_', true, 'a trailing underscore'],
+    ['a_b_c', true, 'two underscores'],
+    ['_', true, 'only an underscore'],
+    ['', false, 'an empty key: no underscore that could move into a project name'],
+  ];
+
+  for (const [key, expected, why] of keys) {
+    it(`judges the key "${key}" (${why}) ${expected ? 'as a problem' : 'as no problem'}`, () => {
+      expect(networkKeyProblem(key) !== null).toBe(expected);
+    });
+  }
+
+  it('names the key, the underscore and the collision it can cause', () => {
+    const problem = networkKeyProblem('x_default') as string;
+    expect(problem).toContain('is on the network "x_default"');
+    expect(problem).toContain('holds "_"');
+    // The collision from both sides: this file's key under this project, and the key's tail
+    // under a project whose name swallowed the head together with the underscore.
+    expect(problem).toContain('key "x_default" under project "<project>"');
+    expect(problem).toContain('"<project>_x_default"');
+    expect(problem).toContain('key "default" under a project named "<project>_x"');
+  });
+
+  it('splits the collision at the first underscore of the key', () => {
+    expect(networkKeyProblem('db_internal')).toContain(
+      'key "internal" under a project named "<project>_db"',
+    );
+    expect(networkKeyProblem('a_b_c')).toContain('key "b_c" under a project named "<project>_a"');
+  });
+
+  it('says nothing about a key that cannot collide', () => {
+    for (const key of ['default', 'db-internal', 'traefik-public']) {
+      expect(networkKeyProblem(key)).toBeNull();
+    }
+  });
+});
+
+describeIfCompose('the folded implicit names and the underscore network keys, on the guard', () => {
+  // Put `key` in the file's top-level networks and attach `service` to it next to `default`.
+  const onNetworkKey =
+    (service: 'db' | 'app', key: string): Mutation =>
+    (text) => {
+      const anchor =
+        service === 'db'
+          ? '    mem_limit: 512m\n    logging: *default-logging\n'
+          : '    mem_limit: 1536m\n    logging: *default-logging\n';
+      return replaceFirst(
+        anchor,
+        `${anchor}    networks:\n      - default\n      - ${key}\n`,
+      )(
+        replaceFirst(
+          '\nvolumes:\n  postgres_data:\n',
+          `\nnetworks:\n  ${key}:\n\nvolumes:\n  postgres_data:\n`,
+        )(text),
+      );
+    };
+
+  it.each([
+    `docker-compo${LONG_S}e.override.yml`,
+    `compo${LONG_S}e.yaml`,
+    `doc${KELVIN}er-compose.override.yml`,
+    `docker-compose.overr${DOTLESS_I}de.yml`,
+  ])('fails on %s in the repo root and names it as found', (name) => {
+    const dir = fixture(null);
+    fs.writeFileSync(path.join(dir, name), 'services: {}\n');
+    const result = runGuard(dir);
+    expect(result.stderr).toContain(`${name}: ${IMPLICIT_MESSAGE}`);
+    expect(result.stderr).toContain('compose isolation check failed (1)');
+    expect(result.status).toBe(1);
+  });
+
+  it('passes on the capital I with a dot above, which APFS keeps distinct (measured)', () => {
+    const dir = fixture(null);
+    fs.writeFileSync(
+      path.join(dir, `docker-compose.overr${DOTTED_CAPITAL_I}de.yml`),
+      'services: {}\n',
+    );
+    const result = runGuard(dir);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  });
+
+  it('fails on a database service on the network key x_default with the new message', () => {
+    const result = runGuard(fixture(PROD_PLAIN, onNetworkKey('db', 'x_default')));
+    expect(result.stderr).toContain(
+      `${PROD_PLAIN}: db is on the network "x_default", whose key holds "_"`,
+    );
+    expect(result.stderr).toContain('key "default" under a project named "<project>_x"');
+    expect(result.stderr).toContain('compose isolation check failed (1)');
+    expect(result.status).toBe(1);
+  });
+
+  it('fails on a database service on the network key db_internal', () => {
+    const result = runGuard(fixture(PROD_PLAIN, onNetworkKey('db', 'db_internal')));
+    expect(result.stderr).toContain(
+      `${PROD_PLAIN}: db is on the network "db_internal", whose key holds "_"`,
+    );
+    expect(result.stderr).toContain('key "internal" under a project named "<project>_db"');
+    expect(result.stderr).toContain('compose isolation check failed (1)');
+    expect(result.status).toBe(1);
+  });
+
+  // The rule lives in the database-service network loop, so it never reads a key of a service
+  // the every-database-service rule above does not recognise: this fixture keeps the app on a
+  // key with an underscore and the check passes with exactly the shipped verdict.
+  it('does not reach the network key of a service that is not a database service', () => {
+    const result = runGuard(fixture(PROD_PLAIN, onNetworkKey('app', 'app_internal')));
+    expect(result.stderr).not.toContain('whose key holds "_"');
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  });
+});
+
+// The entry point asks whether it is the main module, and Node reports `import.meta.url` as the
+// realpath of the module while `process.argv[1]` is the path as typed. A comparison of the path
+// as typed against a realpath is false for every symlink in the typed path (a symlinked script
+// file, a symlinked directory, the macOS /tmp alias), and the guard then runs no check at all:
+// exit 0, no output, so CI reads a pass. Both cases run the guard on a fixture that must fail.
+describeIfCompose('the guard run through a symlinked path', () => {
+  const IMPLICIT_NAME = 'docker-compose.override.yml';
+
+  // A fixture whose root holds a plain override file: the one failure is that entry.
+  const failingFixture = (): string => {
+    const dir = fixture(null);
+    fs.writeFileSync(path.join(dir, IMPLICIT_NAME), 'services: {}\n');
+    return dir;
+  };
+
+  const expectOverrideFailure = (result: ReturnType<typeof runGuardAt>) => {
+    expect(result.stderr).toContain(`${IMPLICIT_NAME}: ${IMPLICIT_MESSAGE}`);
+    expect(result.stderr).toContain('compose isolation check failed (1)');
+    expect(result.status).toBe(1);
+  };
+
+  it('runs on a symlinked directory that holds the script', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'depsight-compose-guard-symlink-dir-'));
+    tmpDirs.push(tmp);
+    const linkDir = path.join(tmp, 'scripts-link');
+    fs.symlinkSync(path.join(ROOT, 'scripts'), linkDir, 'dir');
+    const result = runGuardAt(path.join(linkDir, 'check-compose-isolation.mjs'), failingFixture());
+    expect(result.stdout).not.toContain('compose isolation check passed');
+    expectOverrideFailure(result);
+  });
+
+  it('runs on a symlink to the script file itself', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'depsight-compose-guard-symlink-file-'));
+    tmpDirs.push(tmp);
+    const linkFile = path.join(tmp, 'compose-guard.mjs');
+    fs.symlinkSync(GUARD, linkFile, 'file');
+    const result = runGuardAt(linkFile, failingFixture());
+    expect(result.stdout).not.toContain('compose isolation check passed');
+    expectOverrideFailure(result);
   });
 });
