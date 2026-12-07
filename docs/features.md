@@ -34,7 +34,7 @@ A complete list of what depsight does today, beyond the headline value props in 
   `GET /api/scan` and the MCP `depsight_rescan` answer, so a consumer can tell that
   a completed scan is partial. Which scan counts as the latest is unchanged.
   Two things stay a normal result and are not marked: a source that answered
-  "nothing here" (no manifest, no license file, a repository without commits,
+  "nothing here" (no manifest, a repository without commits,
   Dependabot alerts not enabled) and a single package whose registry lookup
   failed, which stays an unknown or needs-review row for that package.
 - **Go licenses are not detected.** Every Go module is reported as `UNKNOWN`
