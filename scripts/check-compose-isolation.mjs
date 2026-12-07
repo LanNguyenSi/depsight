@@ -28,6 +28,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const dir = resolve(process.argv[2] ?? '.');
 
@@ -64,6 +65,25 @@ const IMPLICIT_COMPOSE_FILES = [
   'docker-compose.override.yaml',
   'docker-compose.override.yml',
 ];
+// The fold these names are compared under: `String.prototype.toLowerCase` leaves the Latin
+// small long s (U+017F) as it is, so a name spelled with it slips past a plain lower-case
+// comparison while a case-insensitive filesystem reads it as the file compose looks for:
+// measured on APFS (the macOS default), a file written as "docker-compo" + U+017F +
+// "e.override.yml" is what `os.Stat("docker-compose.override.yml")` reaches, which is the
+// override file `docker compose` without -f merges. Uppercasing first maps U+017F to S and
+// the second step to s, so the fold is toUpperCase followed by toLowerCase. It keeps the
+// Kelvin sign (U+212A, which toLowerCase already mapped to k) and over-matches the dotless
+// i (U+0131): APFS measured keeps that one distinct, so refusing it costs an operator the
+// one file they did not mean to name this way, which is the fail-closed direction. The
+// dotted capital I (U+0130) folds to an i plus a combining dot and stays out of the set, so
+// an entry spelled with it passes; APFS measured keeps it distinct as well, so there is no
+// implicit file hiding behind that spelling.
+const foldEntry = (entry) => entry.toUpperCase().toLowerCase();
+const IMPLICIT_FOLDED = new Set(IMPLICIT_COMPOSE_FILES.map(foldEntry));
+
+// True when a directory entry is one of the implicit compose file names under the fold above.
+// Exported, and free of any docker call, so a test can pin the fold where it runs.
+export const isImplicitComposeName = (entry) => IMPLICIT_FOLDED.has(foldEntry(entry));
 
 // Bridge-network driver_opts the shipped files may set. None: every option of the bridge
 // driver either changes who can reach a published port or is not needed here, and
@@ -91,11 +111,10 @@ const fail = (file, message) => failures.push(`${file}: ${message}`);
 
 // An empty env file for every `docker compose config` call, so the project's .env does
 // not feed interpolation or the COMPOSE_* settings; the app's env_file still reads it (a
-// malformed one ends the check with exit 2).
-const emptyEnvDir = mkdtempSync(join(tmpdir(), 'compose-isolation-'));
-const emptyEnvFile = join(emptyEnvDir, 'empty.env');
-writeFileSync(emptyEnvFile, '');
-process.on('exit', () => rmSync(emptyEnvDir, { recursive: true, force: true }));
+// malformed one ends the check with exit 2). runCheck creates it and removes the directory
+// on exit; it is a module binding because resolveCompose reads it (a test that imports the
+// exported helpers never calls that).
+let emptyEnvFile = null;
 
 // password: the POSTGRES_PASSWORD to set; null leaves it unset.
 // interpolate: false keeps `${VAR:-default}` as written (docker compose config
@@ -278,6 +297,13 @@ function checkOperations(file, cfg) {
 //                                                    ignores -p and COMPOSE_PROJECT_NAME
 //                                                    (measured: a second project's db reached
 //                                                    the first one's db on 5432)
+//   no "_" in a network key of a database yes   yes  compose names a network <project>_<key>,
+//     service                                        so a "_" inside it can belong to another
+//                                                    project's name: key x_default of the project
+//                                                    depsight and key default of a project named
+//                                                    depsight_x both resolve to
+//                                                    depsight_x_default, and compose joins a
+//                                                    network of that name whoever created it
 //   only on bridge-driver networks        yes   yes  macvlan or ipvlan give the container its
 //     (driver absent or bridge)                      own address on the host's LAN, overlay
 //                                                    and third-party drivers reach other
@@ -440,6 +466,21 @@ function checkDbExposure(file, cfg, { requireInternalNetworks }) {
   }
 }
 
+// A network key that holds "_": compose names a network `<project>_<key>`, so that "_" can
+// also be read as the last part of another project's name. Key "x_default" of project
+// "depsight" and key "default" of a project named "depsight_x" both resolve to
+// "depsight_x_default", and compose joins an existing network of the resolved name whoever
+// created it, so a database on such a key can end up on a network another stack uses too.
+// No key of a database service may hold "_", which fails closed and costs nothing here: the
+// shipped keys are "default", "db-internal" and "traefik-public". Returns the failure text
+// (naming the key and the collision) or null when the key is fine. Exported, and free of any
+// docker call, so a test can pin it where it runs.
+export const networkKeyProblem = (key) => {
+  if (!key.includes('_')) return null;
+  const [head, ...rest] = key.split('_');
+  return `is on the network "${key}", whose key holds "_": compose names a network "<project>_<key>", so that "_" can belong to another project's name, and key "${key}" under project "<project>" resolves to the same network "<project>_${key}" that key "${rest.join('_')}" under a project named "<project>_${head}" resolves to, which compose joins (a database on it shares the network with that stack)`;
+};
+
 function checkDbService(file, cfg, raw, renamed, name, service, { requireInternalNetworks }) {
   if (service.network_mode !== undefined) {
     fail(file, `${name} sets network_mode "${service.network_mode}"`);
@@ -454,6 +495,10 @@ function checkDbService(file, cfg, raw, renamed, name, service, { requireInterna
     'networks',
   ]);
   for (const key of Object.keys(service.networks ?? { default: null })) {
+    // The key first: a key holding "_" can resolve to a network another project owns, and
+    // that is true whatever the resolved name and the driver turn out to be.
+    const keyProblem = networkKeyProblem(key);
+    if (keyProblem) fail(file, `${name} ${keyProblem}`);
     const network = cfg.networks?.[key];
     if (network?.external) fail(file, `${name} is on the external network "${key}"`);
     if ((network?.name ?? key) === HOST_NETWORK) {
@@ -601,85 +646,106 @@ function checkProd(file) {
   return cfg;
 }
 
-// The hosted stack keeps working with no POSTGRES_PASSWORD at all: the unset and empty
-// cases resolve to the password of the live database (see docs/configuration.md).
-for (const unset of [null, '']) {
-  const cfg = resolveCompose(HOSTED_FILE, unset);
-  const label = unset === null ? 'unset' : 'empty';
-  if (cfg.services?.db?.environment?.POSTGRES_PASSWORD !== LIVE_PASSWORD) {
-    fail(HOSTED_FILE, `db password with POSTGRES_PASSWORD ${label} is not "${LIVE_PASSWORD}"`);
+// Everything above this line is declarations: the two exported helpers (isImplicitComposeName
+// and networkKeyProblem) answer without docker, so a test can pin them on any machine. The run
+// itself lives here and only runs as the entry point (see the bottom of the file): importing
+// the module would otherwise resolve five compose files through the docker CLI and exit.
+function runCheck() {
+  // The empty env file every `docker compose config` call reads (see emptyEnvFile above).
+  const emptyEnvDir = mkdtempSync(join(tmpdir(), 'compose-isolation-'));
+  emptyEnvFile = join(emptyEnvDir, 'empty.env');
+  writeFileSync(emptyEnvFile, '');
+  process.on('exit', () => rmSync(emptyEnvDir, { recursive: true, force: true }));
+
+  // The hosted stack keeps working with no POSTGRES_PASSWORD at all: the unset and empty
+  // cases resolve to the password of the live database (see docs/configuration.md).
+  for (const unset of [null, '']) {
+    const cfg = resolveCompose(HOSTED_FILE, unset);
+    const label = unset === null ? 'unset' : 'empty';
+    if (cfg.services?.db?.environment?.POSTGRES_PASSWORD !== LIVE_PASSWORD) {
+      fail(HOSTED_FILE, `db password with POSTGRES_PASSWORD ${label} is not "${LIVE_PASSWORD}"`);
+    }
+    for (const [name, service] of Object.entries(cfg.services ?? {})) {
+      const url = databaseUrl(service);
+      if (url !== undefined && !url.includes(`:${LIVE_PASSWORD}@`)) {
+        fail(
+          HOSTED_FILE,
+          `${name} DATABASE_URL with POSTGRES_PASSWORD ${label} is not the live password`,
+        );
+      }
+    }
   }
-  for (const [name, service] of Object.entries(cfg.services ?? {})) {
-    const url = databaseUrl(service);
-    if (url !== undefined && !url.includes(`:${LIVE_PASSWORD}@`)) {
+
+  const prod = PROD_FILES.map((file) => [file, checkProd(file)]);
+
+  const dev = resolveCompose(DEV_FILE);
+  // The dev database has fixed credentials (dev/dev), so it is held to the same exposure
+  // rules as the production files' db (the table above checkDbExposure).
+  if (!dev.services?.db) fail(DEV_FILE, 'needs a db service');
+  else {
+    checkDbExposure(DEV_FILE, dev, { requireInternalNetworks: false });
+  }
+  if (dev.name !== DEV_PROJECT) {
+    fail(DEV_FILE, `project name is "${dev.name}", expected "${DEV_PROJECT}"`);
+  }
+  if (prod.some(([, cfg]) => cfg.name === dev.name)) {
+    fail(DEV_FILE, `project name "${dev.name}" equals a production project name`);
+  }
+  const prodVolumes = new Set(
+    prod.flatMap(([, cfg]) => Object.values(cfg.volumes ?? {}).map((v) => v.name)),
+  );
+  for (const volume of Object.values(dev.volumes ?? {})) {
+    if (prodVolumes.has(volume.name))
+      fail(DEV_FILE, `volume "${volume.name}" is also a production volume`);
+  }
+
+  // The deploy hook must follow the compose file instead of holding its own copy of
+  // the network and the credentials.
+  const relay = readFileSync(join(dir, '.relay.yml'), 'utf8');
+  if (relay.includes(EDGE_NETWORK)) fail('.relay.yml', `mentions the edge network ${EDGE_NETWORK}`);
+  if (/\/\/[^\s:@/]+:[^\s@]+@/.test(relay))
+    fail('.relay.yml', 'holds a database URL with inline credentials');
+
+  // -p beats COMPOSE_PROJECT_NAME from .env, so every Makefile use of the dev file pins
+  // the project there as well.
+  const makefile = readFileSync(join(dir, 'Makefile'), 'utf8');
+  makefile.split('\n').forEach((line, index) => {
+    if (line.includes(DEV_FILE) && !line.includes(`-p ${DEV_PROJECT} `)) {
+      fail('Makefile', `line ${index + 1} uses ${DEV_FILE} without -p ${DEV_PROJECT}`);
+    }
+  });
+
+  // A `docker compose` command without -f (typed by hand or written in a script; the make prod
+  // and make prod-down targets pin `-f docker-compose.yml`) reads a compose.yaml (preferred over
+  // docker-compose.yml) or an override file (merged over it) from the repo root, so one there
+  // decides what runs and is never read by this check. Failing on their presence is the choice
+  // over checking them: no shipped target needs one. The directory is listed once and the entry
+  // name is folded (foldEntry above), so a dangling symlink (existsSync would follow it and say
+  // no), a case variant (Docker-Compose.Override.yml) and the lookalike spellings a
+  // case-insensitive filesystem resolves the plain name to are found too: measured on APFS, a
+  // file written with U+017F (the Latin small long s) where an s belongs is what a `docker
+  // compose` command looking for `docker-compose.override.yml` opens. The entry is named as
+  // found, so the operator sees the name to move.
+  for (const entry of readdirSync(dir)) {
+    if (isImplicitComposeName(entry)) {
       fail(
-        HOSTED_FILE,
-        `${name} DATABASE_URL with POSTGRES_PASSWORD ${label} is not the live password`,
+        entry,
+        'exists in the repo root: docker compose without -f (a command typed by hand or written in a script; the make prod and make prod-down targets pin -f docker-compose.yml) prefers or merges it, and this check never reads it',
       );
     }
   }
-}
 
-const prod = PROD_FILES.map((file) => [file, checkProd(file)]);
-
-const dev = resolveCompose(DEV_FILE);
-// The dev database has fixed credentials (dev/dev), so it is held to the same exposure
-// rules as the production files' db (the table above checkDbExposure).
-if (!dev.services?.db) fail(DEV_FILE, 'needs a db service');
-else {
-  checkDbExposure(DEV_FILE, dev, { requireInternalNetworks: false });
-}
-if (dev.name !== DEV_PROJECT) {
-  fail(DEV_FILE, `project name is "${dev.name}", expected "${DEV_PROJECT}"`);
-}
-if (prod.some(([, cfg]) => cfg.name === dev.name)) {
-  fail(DEV_FILE, `project name "${dev.name}" equals a production project name`);
-}
-const prodVolumes = new Set(
-  prod.flatMap(([, cfg]) => Object.values(cfg.volumes ?? {}).map((v) => v.name)),
-);
-for (const volume of Object.values(dev.volumes ?? {})) {
-  if (prodVolumes.has(volume.name))
-    fail(DEV_FILE, `volume "${volume.name}" is also a production volume`);
-}
-
-// The deploy hook must follow the compose file instead of holding its own copy of
-// the network and the credentials.
-const relay = readFileSync(join(dir, '.relay.yml'), 'utf8');
-if (relay.includes(EDGE_NETWORK)) fail('.relay.yml', `mentions the edge network ${EDGE_NETWORK}`);
-if (/\/\/[^\s:@/]+:[^\s@]+@/.test(relay))
-  fail('.relay.yml', 'holds a database URL with inline credentials');
-
-// -p beats COMPOSE_PROJECT_NAME from .env, so every Makefile use of the dev file pins
-// the project there as well.
-const makefile = readFileSync(join(dir, 'Makefile'), 'utf8');
-makefile.split('\n').forEach((line, index) => {
-  if (line.includes(DEV_FILE) && !line.includes(`-p ${DEV_PROJECT} `)) {
-    fail('Makefile', `line ${index + 1} uses ${DEV_FILE} without -p ${DEV_PROJECT}`);
+  if (failures.length > 0) {
+    console.error(`compose isolation check failed (${failures.length}):`);
+    for (const message of failures) console.error(`  - ${message}`);
+    process.exit(1);
   }
-});
-
-// A `docker compose` command without -f (typed by hand or written in a script; the make prod
-// and make prod-down targets pin `-f docker-compose.yml`) reads a compose.yaml (preferred over
-// docker-compose.yml) or an override file (merged over it) from the repo root, so one there
-// decides what runs and is never read by this check. Failing on their presence is the choice
-// over checking them: no shipped target needs one. The directory is listed once and compared in
-// lower case, so a dangling symlink (existsSync would follow it and say no) and a case
-// variant (Docker-Compose.Override.yml, which compose merges on a case-insensitive
-// filesystem) are found too; the entry is named as found.
-const implicit = new Set(IMPLICIT_COMPOSE_FILES);
-for (const entry of readdirSync(dir)) {
-  if (implicit.has(entry.toLowerCase())) {
-    fail(
-      entry,
-      'exists in the repo root: docker compose without -f (a command typed by hand or written in a script; the make prod and make prod-down targets pin -f docker-compose.yml) prefers or merges it, and this check never reads it',
-    );
-  }
+  console.log('compose isolation check passed');
 }
 
-if (failures.length > 0) {
-  console.error(`compose isolation check failed (${failures.length}):`);
-  for (const message of failures) console.error(`  - ${message}`);
-  process.exit(1);
+// The entry point: `node scripts/check-compose-isolation.mjs [dir]`. A test that imports the
+// helpers gets the declarations above and nothing else, so it needs no docker CLI and cannot
+// change a verdict.
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runCheck();
 }
-console.log('compose isolation check passed');
