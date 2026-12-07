@@ -23,7 +23,6 @@ const { store, gh } = vi.hoisted(() => {
     getTree: vi.fn(),
     reposGet: vi.fn(),
     getContent: vi.fn(),
-    getForRepo: vi.fn(),
     listAlerts: vi.fn(),
     paginate: vi.fn(),
   };
@@ -75,7 +74,6 @@ vi.mock('@/lib/github', () => ({
     rest: {
       git: { getTree: gh.getTree },
       repos: { get: gh.reposGet, getContent: gh.getContent },
-      licenses: { getForRepo: gh.getForRepo },
       dependabot: { listAlertsForRepo: gh.listAlerts },
     },
   }),
@@ -110,12 +108,11 @@ interface GitHubFixture {
   tree?: { paths: string[] } | Error;
   /** Answer per repo-relative file path; a missing key answers 404. The '' key is the root listing. */
   files?: Record<string, string | string[] | Error>;
-  licenseLookup?: Error | { spdx: string | null };
   dependabot?: Error | unknown[];
 }
 
 function setGitHub(fixture: GitHubFixture) {
-  const { tree = { paths: [] }, files = {}, licenseLookup, dependabot = [] } = fixture;
+  const { tree = { paths: [] }, files = {}, dependabot = [] } = fixture;
   gh.reposGet.mockResolvedValue({ data: { default_branch: 'main' } });
   gh.getTree.mockImplementation(async () => {
     if (tree instanceof Error) throw tree;
@@ -127,11 +124,6 @@ function setGitHub(fixture: GitHubFixture) {
     if (entry instanceof Error) throw entry;
     if (Array.isArray(entry)) return { data: entry.map((name) => ({ name, type: 'file' })) };
     return b64(entry);
-  });
-  gh.getForRepo.mockImplementation(async () => {
-    if (licenseLookup instanceof Error) throw licenseLookup;
-    if (licenseLookup === undefined) throw httpError(404, 'Not Found');
-    return { data: { license: licenseLookup.spdx ? { spdx_id: licenseLookup.spdx } : null } };
   });
   gh.paginate.mockImplementation(async () => {
     if (dependabot instanceof Error) throw dependabot;
@@ -145,7 +137,6 @@ function setGitHubRejectingEverything(status: number, message: string) {
   gh.reposGet.mockRejectedValue(err());
   gh.getTree.mockRejectedValue(err());
   gh.getContent.mockRejectedValue(err());
-  gh.getForRepo.mockRejectedValue(err());
   gh.paginate.mockRejectedValue(err());
 }
 
@@ -532,38 +523,6 @@ describe('manifest discovery source', () => {
     await runners[scanner]();
 
     expectDegraded(scanner, /403/);
-  });
-});
-
-describe('license lookup source', () => {
-  it.each([
-    [401, 'Bad credentials'],
-    [500, 'Server Error'],
-  ])('a repository license lookup answering %i degrades the license scanner', async (status, message) => {
-    seedHealthyAtT1();
-    setGitHub({ ...NPM_REPO, licenseLookup: httpError(status, message) });
-
-    await runners.license();
-
-    expectDegraded('license', new RegExp(`license.*${status}`, 'is'));
-  });
-
-  it('a repository without a license file (404) is not a failure', async () => {
-    seedHealthyAtT1();
-    setGitHub({ ...NPM_REPO });
-
-    await runners.license();
-
-    expectSuccess('license');
-  });
-
-  it('a repository whose license is reported but not detected is not a failure', async () => {
-    seedHealthyAtT1();
-    setGitHub({ ...NPM_REPO, licenseLookup: { spdx: null } });
-
-    await runners.license();
-
-    expectSuccess('license');
   });
 });
 

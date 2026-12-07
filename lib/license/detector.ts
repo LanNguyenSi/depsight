@@ -5,7 +5,7 @@ import {
   fetchNpmManifests,
   unionNpmDeps,
 } from '@/lib/manifest-discovery';
-import { isNothingThere, noteDegraded } from '@/lib/scan/degraded';
+import { noteDegraded } from '@/lib/scan/degraded';
 import {
   fetchRegistryBody,
   NPM_LATEST_MAX_BYTES,
@@ -66,19 +66,7 @@ export async function detectLicenses(
 
   // Default: npm
   try {
-    // 1. Get repo-level license via GitHub API
-    let repoLicense = 'UNKNOWN';
-    try {
-      const licenseResp = await octokit.rest.licenses.getForRepo({ owner, repo });
-      repoLicense = licenseResp.data.license?.spdx_id ?? 'UNKNOWN';
-    } catch (err) {
-      // A repository without a license file answers 404: nothing to find. Any
-      // other answer means the lookup itself failed, so an UNKNOWN repo license
-      // below is not proof that the repository has none.
-      if (!isNothingThere(err)) noteDegraded('GitHub repository license lookup', err);
-    }
-
-    // 2. Read every discovered manifest (root + workspaces / monorepo packages)
+    // 1. Read every discovered manifest (root + workspaces / monorepo packages)
     //    and union their dependencies into the list to resolve.
     const manifestPaths = ecosystemInfo.manifestPaths.length > 0
       ? ecosystemInfo.manifestPaths
@@ -95,7 +83,7 @@ export async function detectLicenses(
         needsReview: true,
       }));
 
-      // 3. Fetch npm registry metadata for each dep to get actual license
+      // 2. Fetch npm registry metadata for each dep to get actual license
       const BATCH_SIZE = 10;
       for (let i = 0; i < depEntries.length; i += BATCH_SIZE) {
         const batch = depEntries.slice(i, i + BATCH_SIZE);
@@ -128,17 +116,6 @@ export async function detectLicenses(
           }),
         );
       }
-    }
-
-    // Add repo-level license as an entry
-    if (repoLicense !== 'UNKNOWN') {
-      const classification = classifyLicense(repoLicense);
-      licenses.push({
-        packageName: `${owner}/${repo}`,
-        version: 'main',
-        license: repoLicense,
-        ...classification,
-      });
     }
   } catch (error: unknown) {
     const err = error as { status?: number };
