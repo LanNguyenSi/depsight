@@ -54,7 +54,7 @@ export interface EcosystemInfo {
    * getContent WITHOUT a ref (live default branch). The set is only valid
    * against that same ref; if the two ever diverge (stale defaultBranch
    * snapshot), a file on the read ref could be filtered out. Known,
-   * accepted: it costs lockfile precision (a floor fallback), never a silence.
+   * accepted: it costs lockfile precision (the manifest floor is used).
    */
   observedLockfilePaths: ObservedLockfilePaths | null;
 }

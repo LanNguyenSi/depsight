@@ -448,7 +448,7 @@ export async function detectEcosystem(
       // and filtering candidates against a partial set could silently skip a
       // real lockfile. A truncated/failed walk leaves this null so
       // downstream fetchers fall back to blind-probing every candidate, which
-      // costs extra requests but cannot miss a lockfile that exists.
+      // costs extra requests.
       observedLockfilePaths = selectLockfilePaths(tree);
       observedTreeFacts = {
         foreignLockfilePaths: selectForeignLockfilePaths(tree),

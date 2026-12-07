@@ -767,7 +767,7 @@ function raisedNpmVersion(
  * agreement-or-floor (see `mergeLockfileResolutions`): a name present in
  * only one lockfile uses that version, a name in both is kept only when they
  * agree, and on disagreement the name is dropped so the manifest floor is
- * used for it: ambiguity degrades to the manifest floor, never to a guess.
+ * used for it (the ambiguous-map lowest is only a last resort, see below).
  * It falls back to stripping the leading range operator from the manifest
  * spec (the previous floor behaviour) when no lockfile entry is found, so
  * existing repos without lockfiles do not regress. That floor is usable as an
@@ -779,8 +779,8 @@ function raisedNpmVersion(
  * — OSV returns an ARBITRARY, unfiltered result set for a version string it
  * cannot interpret (one package's unparseable version returned advisories
  * that a version above every affected range did not, while the real version
- * returned the right set), because `fetchOsvAdvisories` maps every vuln OSV returns
- * for a query with no further local version filtering. So a garbage floor
+ * returned the right set), because `fetchOsvAdvisories` maps every vuln
+ * OSV returns for a query with no further local version filtering. So a garbage floor
  * risks arbitrary OVER-reporting for that dep, not silence — a real observed
  * version is preferred whenever one is available. When the floor doesn't
  * parse as an exact version, a declared RANGE still gets its own precise
@@ -904,7 +904,7 @@ async function collectDeps(
   // fetchers below probe only paths known to exist instead of blindly guessing
   // every co-located candidate. `undefined`/null (e.g. when the tree walk fell
   // back to a root-only probe) keeps the blind probe of every co-located
-  // candidate, which costs extra requests but misses nothing.
+  // candidate, which costs extra requests.
   observedLockfilePaths?: ObservedLockfilePaths | null,
   // Further facts of the same tree walk (foreign lockfile kinds, manifest cap),
   // used only by the narrow npm override. `undefined`/null means the walk was
