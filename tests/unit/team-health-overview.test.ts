@@ -101,7 +101,7 @@ describe('getTeamHealthOverview()', () => {
       where: {
         repo: { userId: 'user-1', tracked: true },
         status: 'COMPLETED',
-        licenseCount: { gt: 0 },
+        licensePayload: { not: Prisma.DbNull },
       },
       orderBy: { scannedAt: 'desc' },
       distinct: ['repoId'],
@@ -177,5 +177,50 @@ describe('getTeamHealthOverview()', () => {
       license: { lastSuccessAt: '2026-06-01T12:00:00.000Z', error: 'license backend down' },
       deps: { lastSuccessAt: null, error: null },
     });
+  });
+
+  it('reads license issues from the newest completed scan by licensePayload, so an older scan with entries does not linger', async () => {
+    mockRepoFindMany.mockResolvedValue([
+      {
+        id: 'repo-1',
+        fullName: 'acme/one',
+        owner: 'acme',
+        name: 'one',
+        language: null,
+        lastScannedAt: new Date('2026-07-01T12:00:00.000Z'),
+      },
+    ]);
+
+    // The repository has an older completed license scan that found three issues and a
+    // newer one that found none. Selection is by `licensePayload: { not: DbNull }`
+    // (same as the license report), newest first, so the newest empty scan wins and
+    // the older scan's count is never read; the old `licenseCount: { gt: 0 }` predicate
+    // would have skipped the empty scan and returned the older scan's three issues.
+    mockScanFindMany.mockImplementation((args: { where?: Record<string, unknown> }) => {
+      if (args?.where?.licensePayload) {
+        return Promise.resolve([{ repoId: 'repo-1', licenseIssues: 0 }]);
+      }
+      if (args?.where?.licenseCount) {
+        return Promise.resolve([{ repoId: 'repo-1', licenseIssues: 3 }]);
+      }
+      return Promise.resolve([]);
+    });
+    mockDependencyGroupBy.mockResolvedValue([]);
+
+    const { getTeamHealthOverview } = await import('@/lib/overview/team-health');
+    const overview = await getTeamHealthOverview('user-1');
+
+    expect(mockScanFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: 'COMPLETED',
+          licensePayload: { not: Prisma.DbNull },
+        }),
+      }),
+    );
+
+    expect(overview.repos[0].licenseIssues).toBe(0);
+    expect(overview.aggregate.totalLicenseIssues).toBe(0);
+    expect(overview.repos[0].healthScore).toBe(100);
   });
 });

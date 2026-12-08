@@ -92,7 +92,7 @@ export async function getTeamHealthOverview(userId: string): Promise<TeamHealthO
     where: {
       repo: { userId, tracked: true },
       status: 'COMPLETED',
-      licenseCount: { gt: 0 },
+      licensePayload: { not: Prisma.DbNull },
     },
     orderBy: { scannedAt: 'desc' },
     distinct: ['repoId'],

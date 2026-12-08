@@ -1,5 +1,19 @@
-import { describe, it, expect } from 'vitest';
-import { toPurl } from '@/lib/sbom/cyclonedx';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Prisma } from '@prisma/client';
+
+const { repoFindFirst, scanFindFirst } = vi.hoisted(() => ({
+  repoFindFirst: vi.fn(),
+  scanFindFirst: vi.fn(),
+}));
+
+vi.mock('@/lib/prisma', () => ({
+  prisma: {
+    repo: { findFirst: repoFindFirst },
+    scan: { findFirst: scanFindFirst },
+  },
+}));
+
+import { toPurl, generateSBOM } from '@/lib/sbom/cyclonedx';
 
 // severityToCycloneDX is not exported; test it via a local copy (it is a pure
 // formatting function and the SBOM module tests cover the output end-to-end).
@@ -95,5 +109,69 @@ describe('SBOM Generator', () => {
     it('maps LOW to low', () => expect(severityToCycloneDX('LOW')).toBe('low'));
     it('maps unknown to unknown', () => expect(severityToCycloneDX('UNKNOWN')).toBe('unknown'));
     it('is case-insensitive', () => expect(severityToCycloneDX('critical')).toBe('critical'));
+  });
+
+  describe('generateSBOM() license scan selection', () => {
+    beforeEach(() => {
+      repoFindFirst.mockReset();
+      scanFindFirst.mockReset();
+    });
+
+    it('reads licenses from the newest completed scan by licensePayload, so a newer empty scan drops the older scan licenses', async () => {
+      repoFindFirst.mockResolvedValue({
+        id: 'repo-1',
+        fullName: 'acme/one',
+        defaultBranch: 'main',
+      });
+
+      // The repository has an older completed license scan with a left-pad entry (MIT)
+      // and a newer one with zero entries. Selection is by `licensePayload: { not: DbNull }`
+      // (same as the license report), newest first, so the newest empty scan wins and its
+      // empty license list is used; the old `licenseCount: { gt: 0 }` predicate would have
+      // skipped the empty scan and returned the older scan's MIT entry.
+      scanFindFirst.mockImplementation((args: { where?: Record<string, unknown> }) => {
+        if (args?.where?.licensePayload) {
+          return Promise.resolve({ licenses: [] });
+        }
+        if (args?.where?.licenseCount) {
+          return Promise.resolve({
+            licenses: [{ id: 'lic-old', packageName: 'left-pad', version: '1.0.0', license: 'MIT' }],
+          });
+        }
+        if (args?.where?.cvePayload) {
+          return Promise.resolve({ ecosystem: 'npm', advisories: [] });
+        }
+        if (args?.where?.dependencies) {
+          return Promise.resolve({
+            dependencies: [{
+              id: 'dep-1',
+              name: 'left-pad',
+              installedVersion: '1.0.0',
+              status: 'UNKNOWN',
+              latestVersion: null,
+              ageInDays: null,
+              isDeprecated: false,
+            }],
+          });
+        }
+        return Promise.resolve(null);
+      });
+
+      const bom = await generateSBOM('user-1', 'repo-1');
+
+      const licenseQuery = scanFindFirst.mock.calls.find(
+        (c: unknown[]) => (c[0] as { where?: Record<string, unknown> })?.where?.licensePayload,
+      );
+      expect(licenseQuery).toBeTruthy();
+      expect((licenseQuery![0] as { where: unknown }).where).toMatchObject({
+        repoId: 'repo-1',
+        status: 'COMPLETED',
+        licensePayload: { not: Prisma.DbNull },
+      });
+
+      expect(bom.components).toHaveLength(1);
+      expect(bom.components[0]).toMatchObject({ name: 'left-pad' });
+      expect(bom.components[0].licenses).toBeUndefined();
+    });
   });
 });

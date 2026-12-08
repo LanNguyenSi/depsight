@@ -116,7 +116,7 @@ export async function generateSBOM(
       },
     }),
     prisma.scan.findFirst({
-      where: { repoId, status: 'COMPLETED', licenseCount: { gt: 0 } },
+      where: { repoId, status: 'COMPLETED', licensePayload: { not: Prisma.DbNull } },
       orderBy: { scannedAt: 'desc' },
       include: { licenses: true },
     }),
