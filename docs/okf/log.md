@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-08T06:46:55Z, `cve-channel-merge-and-scores.md` and `rescan-and-staleness.md` re-verified after Overview and SBOM began selecting the newest completed license scan by `licensePayload` (as the license report and the export bundle do), so a newest scan with zero entries counts: the license-issues claim and its citation in cve-channel-merge-and-scores were rewritten for the new predicate; rescan-and-staleness cites only the unchanged `scannerStatus` line of `lib/overview/team-health.ts`, claims unchanged.
 - 2026-12-07T13:16:30Z, `license-classification.md` and `rescan-and-staleness.md` re-verified after the npm license scanner stopped reading the repository's own license: the repo-level entry, its `classifyLicense` call and the GitHub license lookup with its 404/degraded handling are gone, so both docs drop those claims; the npm classify call and the outer 403 are re-pointed.
 - 2026-12-07T11:39:44Z, re-stamp of the same three docs after a second comment-only edit weakened three comment claims (blind lockfile probing, the ambiguous fallback); no doc claim depends on them and the cited anchors still resolve.
 - 2026-12-07T11:38:02Z, re-stamp of `cve-channel-merge-and-scores.md`, `rescan-and-staleness.md` and `dependency-age-scanning.md` after comment-only edits in the OSV and lockfile sources (run labels and run-file ids removed, line counts kept): no claim changed and every cited anchor still resolves at its line.
