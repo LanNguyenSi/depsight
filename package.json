@@ -51,15 +51,6 @@
     "defu": ">=6.1.5",
     "postcss": "$postcss",
     "esbuild": ">=0.28.1",
-    "sharp": "^0.35.4",
-    "eslint": {
-      "minimatch": "^11.0.8"
-    },
-    "@eslint/config-array": {
-      "minimatch": "^11.0.8"
-    },
-    "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.8"
-    }
+    "sharp": "^0.35.4"
   }
 }
