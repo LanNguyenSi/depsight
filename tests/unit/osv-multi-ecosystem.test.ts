@@ -1130,6 +1130,12 @@ describe('npm resolution: the length limits of names, versions, object keys and 
       queried: ['dep@1.0.0'],
     },
     {
+      kind: 'an optional and a peer spec that are arrays lose nothing the scan reads: not degraded',
+      files: { 'package.json': app({ ...dep, optionalDependencies: { a: ['^1.0.0'] }, peerDependencies: { b: ['^1.0.0'] } }) },
+      note: null,
+      queried: ['dep@1.0.0'],
+    },
+    {
       kind: 'dependencies, optionalDependencies and peerDependencies that are arrays of alias strings are left out',
       files: {
         'package.json': app({ dependencies: [longAlias], optionalDependencies: [longAlias], peerDependencies: [longAlias], devDependencies: dep.dependencies }),
