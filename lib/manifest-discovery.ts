@@ -1288,13 +1288,14 @@ export function mergeLockfileResolutions(
  * `bundleDependencies` / `bundledDependencies`, and the top-level keys of
  * `overrides`. Such an entry is taken out as if the manifest did not have it,
  * and `skipped` says that one was: what is left is no longer everything the
- * manifest declares. A dependency spec that is an array or object is checked
- * as the text `String` gives it and replaced by that text; one without a text
- * is left out, and so is a dependency field that is neither an object nor null.
- * `misshapen` says that one of these was met: the narrow override refuses such
- * a manifest, and cleaning it here must not change that. A value that is no
- * JSON object is returned as it is. Throws like `JSON.parse` for text that is
- * no JSON, and for a file with an object key over its limit (`parseNpmJson`).
+ * manifest declares. A spec in `dependencies` or `devDependencies` that is an
+ * array or object is left out without being turned into text (in the other two
+ * fields only its key is read), and so is a dependency field that is neither an
+ * object nor null. `misshapen` says that one of these was met: the narrow
+ * override refuses such a manifest, and cleaning it here must not change that.
+ * A value that is no JSON object is returned as it is. Throws like `JSON.parse`
+ * for text that is no JSON, and for a file with an object key over its limit
+ * (`parseNpmJson`).
  */
 function parseNpmManifest(content: string): { data: unknown; skipped: boolean; misshapen: boolean } {
   const data = parseNpmJson(content);
@@ -1308,10 +1309,10 @@ function parseNpmManifest(content: string): { data: unknown; skipped: boolean; m
   for (const field of DECLARING_DEP_FIELDS) {
     const map = data[field];
     if (map === undefined || map === null) continue;
+    const readAsDeclarations = field === 'dependencies' || field === 'devDependencies';
     if (!isPlainObject(map)) {
       // An array would declare packages called 0, 1 and so on, a string one per character.
       // The other two fields add nothing without the narrow override, which refuses this manifest.
-      const readAsDeclarations = field === 'dependencies' || field === 'devDependencies';
       if (readAsDeclarations && (Array.isArray(map) || typeof map === 'string') && map.length > 0) {
         noteDegraded('npm dependency maps', 'a value that is no object, left out');
       }
@@ -1320,26 +1321,19 @@ function parseNpmManifest(content: string): { data: unknown; skipped: boolean; m
       continue;
     }
     for (const [key, spec] of Object.entries(map)) {
-      let text: unknown = spec;
+      // Never turned into text: that alone can cost more than reading the file.
       if (isJsonContainer(spec)) {
         misshapen = true;
-        try {
-          text = String(spec);
-        } catch {
-          // An object whose `toString` is no function has no text.
-          noteDegraded('npm dependency specs', 'a value without a text, left out');
+        if (readAsDeclarations) {
+          noteDegraded('npm dependency specs', 'an array or object in place of a spec, left out');
           delete map[key];
-          skipped = true;
           continue;
         }
       }
-      const alias = typeof text === 'string' ? parseNpmAlias(text) : null;
-      if (!npmNameFits(key) || (alias !== null && !npmNameFits(alias.realName))) {
-        delete map[key];
-        skipped = true;
-        continue;
-      }
-      map[key] = text;
+      const alias = typeof spec === 'string' ? parseNpmAlias(spec) : null;
+      if (npmNameFits(key) && (alias === null || npmNameFits(alias.realName))) continue;
+      delete map[key];
+      skipped = true;
     }
   }
   for (const field of ['bundleDependencies', 'bundledDependencies'] as const) {

@@ -62,11 +62,11 @@ export const MAX_NPM_SPEC_CHARS = 300_000;
 // interns every key). The limits below apply where the text of an npm file
 // enters: to object keys before the file is parsed, to the strings of a
 // lockfile, to a name, a version and a spec where a reader takes one. An array
-// or object in the place of a name, a version or a spec is turned into its text
-// or left out there, so the limit is applied to the text that is used. What a
-// limit turns away is missing from the result, and the scan is noted as
-// degraded with the limit, never with the text. Other ecosystems have no such
-// limits.
+// or object in the place of a name, a version or a spec is left out there and
+// never turned into text, which for nested arrays costs their depth times their
+// length. What a limit turns away is missing from the result, and the scan is
+// noted as degraded with the limit, never with the text. Other ecosystems have
+// no such limits.
 
 /** A package name: npm publishes none over 214 characters. A longer one is skipped. */
 export const MAX_NPM_NAME_CHARS = 214;

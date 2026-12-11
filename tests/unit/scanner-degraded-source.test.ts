@@ -700,7 +700,7 @@ describe('dependency entry limit', () => {
     {
       what: 'a dependency spec that is an object without a text',
       manifest: { name: 'app', dependencies: { dep: '1.0.0', odd: { toString: 1 } } },
-      reason: 'npm dependency specs: a value without a text, left out',
+      reason: 'npm dependency specs: an array or object in place of a spec, left out',
       kept: ['dep'],
     },
     {

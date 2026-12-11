@@ -924,11 +924,11 @@ describe('npm resolution: the work of reading declared ranges', () => {
       queried: [],
     },
     {
-      name: 'a spec that is an array is read as its text, and its manifest stays unread: the floor is kept',
+      name: 'a spec left out for being an array keeps the manifest unread: the floor is kept',
       a: { deps: { odd: ['^1.0.0'] as unknown as string }, lock: { 'node_modules/odd': '1.0.0' } },
       floorKept: true,
-      degraded: null,
-      queried: ['odd@1.0.0'],
+      degraded: 'npm dependency specs: an array or object in place of a spec, left out',
+      queried: [],
     },
   ])('$name', async ({ a, floorKept, degraded, queried, notQueried }) => {
     const scanned = await countLongKeyOps(LONGEST_KEY, () => scanCounting(viteRepo(a)));
@@ -1118,21 +1118,16 @@ describe('npm resolution: the length limits of names, versions, object keys and 
   const longPair = [name(8200), name(8200)];
   const longAlias = `npm:${long}@^1.0.0`;
   const MAPS_NOTE = 'npm dependency maps: a value that is no object, left out';
+  const SPEC_SHAPE_NOTE = 'npm dependency specs: an array or object in place of a spec, left out';
   const VERSION_TEXT_NOTE = 'npm versions: an array or object in place of a version, skipped';
   const lockOfDep = { 'package-lock.json': v3({ 'node_modules/dep': '1.5.0' }) };
 
   it.each([
     {
-      kind: 'a spec that is an array with an over-long alias target is left out',
-      files: { 'package.json': app({ dependencies: { a: [longAlias], dep: '^1.0.0' } }) },
-      note: NAMES_NOTE,
-      queried: ['dep@1.0.0'],
-    },
-    {
-      kind: 'a spec that is an array of one short alias is read as its text',
+      kind: 'a spec that is an array is left out, however short its text would be',
       files: { 'package.json': app({ dependencies: { a: ['npm:real@^1.0.0'], dep: '^1.0.0' } }) },
-      note: null,
-      queried: ['dep@1.0.0', 'real@1.0.0'],
+      note: SPEC_SHAPE_NOTE,
+      queried: ['dep@1.0.0'],
     },
     {
       kind: 'dependencies, optionalDependencies and peerDependencies that are arrays of alias strings are left out',
@@ -1185,7 +1180,8 @@ describe('npm resolution: the length limits of names, versions, object keys and 
         'package-lock.json': JSON.stringify({
           lockfileVersion: 2,
           packages: { '': {}, 'node_modules/dep': { version: '1.5.0' } },
-          dependencies: { other: { version: longPair } },
+          // As text an alias of a long name: the mirror reads the name out of the version.
+          dependencies: { other: { version: [`npm:${longPair[0]}`, `${longPair[1]}@1.0.0`] } },
         }),
       },
       note: VERSION_TEXT_NOTE,
@@ -1219,5 +1215,25 @@ describe('npm resolution: the length limits of names, versions, object keys and 
     expect(scanned.result.degraded).toBe(note);
     expect(osv.queries.map((q) => `${q.name}@${q.version}`).sort()).toEqual([...queried].sort());
     expect(scanned.longKeyOps).toBe(0);
+  });
+
+  it('a spec that is an array is never turned into text, in no dependency field and in no scan of the file', async () => {
+    // Text of nested arrays is copied once per level, so even one conversion is a product of two sizes.
+    const nested = ['marker', ['marker', ['marker']]];
+    const fields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+    const manifest = app(Object.fromEntries(fields.map((field) => [field, { a: nested }])));
+    stubOsv();
+    const real = Array.prototype.toString;
+    let conversions = 0;
+    Array.prototype.toString = function (this: unknown[]) {
+      if (this[0] === 'marker') conversions += 1;
+      return real.call(this);
+    };
+    try {
+      await scan({ files: { 'package.json': manifest } });
+    } finally {
+      Array.prototype.toString = real;
+    }
+    expect(conversions).toBe(0);
   });
 });
