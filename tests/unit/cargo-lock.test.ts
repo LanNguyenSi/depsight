@@ -203,6 +203,50 @@ describe('parseCargoWorkspace / isWorkspaceMember', () => {
     expect(isWorkspaceMember(ws, 'crates/a/b')).toBe(false);
     expect(isWorkspaceMember(ws, 'fuzz')).toBe(false);
   });
+
+  // Pattern forms the member matcher has always accepted: `*` and `?` inside one
+  // path segment, everything else literal (regular expression characters
+  // included), a leading `./` and trailing `/` ignored. The matcher no longer
+  // builds a regular expression, which a run of stars made take exponential time.
+  const MEMBER_ROWS: Array<[string, string, boolean]> = [
+    ['crates/*', 'crates/a', true],
+    ['crates/*', 'crates/a/b', false],
+    ['a*b', 'ab', true],
+    ['a*b', 'axxb', true],
+    ['a*b', 'axxc', false],
+    ['a?c', 'abc', true],
+    ['a?c', 'ac', false],
+    ['*', 'x', true],
+    ['*', 'x/y', false],
+    ['**', 'x', true],
+    ['./crates/*/', 'crates/z', true],
+    ['crates//', 'crates', true],
+    ['*a*', 'bab', true],
+    ['a.c', 'abc', false],
+    ['a.c', 'a.c', true],
+    ['a[bc]', 'ab', false],
+    ['a[bc]', 'a[bc]', true],
+    ['a+', 'a+', true],
+    ['a(b)', 'a(b)', true],
+    ['a$', 'a$', true],
+    ['*/*', 'a/b', true],
+    ['*/x', 'a/x', true],
+    ['a/**/b', 'a/c/b', true],
+  ];
+  it.each(MEMBER_ROWS)('pattern %j against %j: %j', (pattern, dir, expected) => {
+    expect(isWorkspaceMember({ members: [pattern], exclude: [] }, dir)).toBe(expected);
+  });
+
+  const EXCLUDE_ROWS: Array<[string[], string[], string, boolean]> = [
+    [['crates/*'], ['crates/old'], 'crates/old', false],
+    [['crates/*'], ['crates'], 'crates/a', false],
+    [['crates/*', 'crates/old'], ['crates'], 'crates/old', true],
+    [['crates/*'], ['crates/o'], 'crates/old', true],
+    [['crates/*'], ['./crates/old/'], 'crates/old', false],
+  ];
+  it.each(EXCLUDE_ROWS)('members %j, exclude %j: %j is a member: %j', (members, exclude, dir, expected) => {
+    expect(isWorkspaceMember({ members, exclude }, dir)).toBe(expected);
+  });
 });
 
 describe('nearestCargoLock with workspaces', () => {

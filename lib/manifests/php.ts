@@ -1,5 +1,11 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
 import { isNothingThere, noteDegraded } from '@/lib/scan/degraded';
+import {
+  MAX_COMPOSER_LOCK_BYTES,
+  admitFileContent,
+  capFileDeclarations,
+  createDeclarationBudget,
+} from '@/lib/scan/work-budget';
 
 export interface ComposerDep {
   name: string;
@@ -25,7 +31,7 @@ export function parseComposerJson(content: string): ComposerDep[] {
   const require = parsed.require as Record<string, string> | undefined;
   if (!require || typeof require !== 'object') return deps;
 
-  for (const [name, version] of Object.entries(require)) {
+  for (const [name, version] of capFileDeclarations('php', Object.entries(require))) {
     // Skip PHP itself and extensions
     if (name === 'php' || name.startsWith('ext-')) continue;
 
@@ -49,7 +55,7 @@ export async function collectPhpDeps(
   manifestPaths: string[] = [],
 ): Promise<ComposerDep[]> {
   const paths = manifestPaths.length > 0 ? manifestPaths : DEFAULT_PATHS;
-  const contents = await fetchManifestContents(octokit, owner, repo, paths);
+  const contents = await fetchManifestContents(octokit, owner, repo, paths, 'php');
 
   const byName = new Map<string, ComposerDep>();
   for (const { content } of contents) {
@@ -77,7 +83,11 @@ export async function collectPhpDeps(
  * names). The caller drops those.
  */
 export function composerConstraintFloor(constraint: string): string {
-  const alternative = (constraint.split(/\s*\|\|?\s*/)[0] ?? '')
+  // The first alternative is what comes before the first `|`; whitespace in
+  // front of it goes with `trim`. (A split on `\s*\|\|?\s*` does the same
+  // work in time quadratic in a run of whitespace.)
+  const firstBar = constraint.indexOf('|');
+  const alternative = (firstBar === -1 ? constraint : constraint.slice(0, firstBar))
     .trim()
     .replace(/@[A-Za-z]+/g, '')
     .replace(/(>=|<=|!=|==|[<>=^~])\s+/g, '$1');
@@ -104,7 +114,7 @@ function parseComposerRequire(content: string): Array<[string, string]> {
     const parsed = JSON.parse(content) as { require?: unknown };
     const req = parsed.require;
     if (!req || typeof req !== 'object') return [];
-    return Object.entries(req as Record<string, unknown>)
+    return capFileDeclarations('php', Object.entries(req as Record<string, unknown>))
       .filter(([name]) => name !== 'php' && !name.startsWith('ext-'))
       .map(([name, constraint]) => [name, String(constraint)]);
   } catch {
@@ -138,10 +148,15 @@ async function fetchComposerLocks(
             mediaType: { format: 'raw' },
           });
           const data = resp.data as unknown;
-          if (typeof data === 'string') out.set(path, data);
-          else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+          // The size is checked before the text is decoded or kept, so a file
+          // over the limit is never turned into a string.
+          if (typeof data === 'string') {
+            if (admitFileContent('php', Buffer.byteLength(data, 'utf8'), MAX_COMPOSER_LOCK_BYTES)) out.set(path, data);
+          } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
             // A raw response can arrive as bytes (an ArrayBuffer or a Buffer/Uint8Array).
-            out.set(path, new TextDecoder('utf-8').decode(data));
+            if (admitFileContent('php', data.byteLength, MAX_COMPOSER_LOCK_BYTES)) {
+              out.set(path, new TextDecoder('utf-8').decode(data));
+            }
           }
         } catch (err) {
           if (!isNothingThere(err)) noteDegraded('GitHub file read', err);
@@ -165,10 +180,12 @@ export function parseComposerLock(content: string): Map<string, string> {
   }
   const out = new Map<string, string>();
   const lock = parsed as Record<string, unknown>;
+  const budget = createDeclarationBudget('php');
   for (const key of ['packages', 'packages-dev']) {
     const list = lock[key];
     if (!Array.isArray(list)) continue;
     for (const entry of list as Array<{ name?: unknown; version?: unknown }>) {
+      if (!budget.take()) return out;
       if (typeof entry?.name !== 'string' || typeof entry.version !== 'string') continue;
       const version = entry.version.replace(/^v/i, '');
       if (!/^\d/.test(version) || /(^|[-.])dev$/i.test(version)) continue;
@@ -207,7 +224,7 @@ export async function collectPhpDepsResolved(
     .map(lockPathOf)
     .filter((p) => observed == null || observed.has(p.toLowerCase()));
   const [manifests, lockByPath] = await Promise.all([
-    fetchManifestContents(octokit, owner, repo, paths),
+    fetchManifestContents(octokit, owner, repo, paths, 'php'),
     fetchComposerLocks(octokit, owner, repo, lockPaths),
   ]);
 

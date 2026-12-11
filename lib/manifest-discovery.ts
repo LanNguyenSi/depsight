@@ -19,6 +19,11 @@ import {
 } from '@/lib/manifests/npm-text-limits';
 import { confirmRepositoryReadable, isNothingThere, noteDegraded } from '@/lib/scan/degraded';
 import { MAX_NPM_NAME_CHARS } from '@/lib/scan/entry-cap';
+import {
+  MAX_MANIFEST_FILE_BYTES,
+  admitFileContent,
+  createDeclarationBudget,
+} from '@/lib/scan/work-budget';
 
 export interface TreeEntry {
   path?: string;
@@ -528,34 +533,45 @@ export interface FetchedManifest {
  * input order, so a downstream first-seen-wins dedup is deterministic
  * (root-first when `paths` is root-first). The shared primitive behind every
  * ecosystem's multi-manifest read.
+ *
+ * A file over `MAX_MANIFEST_FILE_BYTES`, or one that would take the scanner run
+ * past `MAX_SCAN_CONTENT_BYTES` of content in all, is not read (`admitFileContent`):
+ * it is skipped like an unreadable file and noted as degraded under `ecosystem`.
+ * The files of one batch are admitted in path order once the batch is in, so
+ * which file of a batch the scan limit turns away does not depend on which
+ * request finished first.
  */
 export async function fetchManifestContents(
   octokit: Octokit,
   owner: string,
   repo: string,
   paths: string[],
+  ecosystem: string,
 ): Promise<FetchedManifest[]> {
   const results: Array<FetchedManifest | null> = new Array(paths.length).fill(null);
   const BATCH_SIZE = 10; // bound concurrency to avoid secondary rate limits
   for (let i = 0; i < paths.length; i += BATCH_SIZE) {
     const batch = paths.slice(i, i + BATCH_SIZE);
-    await Promise.all(
-      batch.map(async (path, j) => {
+    const bodies = await Promise.all(
+      batch.map(async (path): Promise<Buffer | null> => {
         try {
           const resp = await octokit.rest.repos.getContent({ owner, repo, path });
-          if (!('content' in resp.data)) return;
-          results[i + j] = {
-            path,
-            content: Buffer.from(resp.data.content, 'base64').toString('utf-8'),
-          };
+          if (!('content' in resp.data)) return null;
+          return Buffer.from(resp.data.content, 'base64');
         } catch (err) {
           // Missing (404) is skipped as "not there". Unreadable for any other
           // reason is skipped too so one bad path can't sink the scan, but it
           // is reported so the scanner does not count the run as fully read.
           if (!isNothingThere(err)) noteDegraded('GitHub file read', err);
+          return null;
         }
       }),
     );
+    batch.forEach((path, j) => {
+      const body = bodies[j];
+      if (body === null || !admitFileContent(ecosystem, body.length, MAX_MANIFEST_FILE_BYTES)) return;
+      results[i + j] = { path, content: body.toString('utf-8') };
+    });
   }
   return results.filter((r): r is FetchedManifest => r !== null);
 }
@@ -860,6 +876,9 @@ export function parseNpmLockfileContentsList(contents: string[]): LockfileResolu
     } catch {
       continue; // malformed JSON, or an over-long key or text: skip
     }
+    // The entries past the budget are not read: a name that only they record is
+    // queried at its manifest floor, as for a name no lockfile records.
+    const budget = createDeclarationBudget('npm');
 
     if (lock.packages && typeof lock.packages === 'object') {
       // lockfileVersion 2/3: `packages` map.
@@ -869,6 +888,7 @@ export function parseNpmLockfileContentsList(contents: string[]): LockfileResolu
       //   "node_modules/@babel/core"      → scoped dep
       //   "packages/a/node_modules/glob"  → workspace-nested dep
       for (const [key, entry] of Object.entries(lock.packages)) {
+        if (!budget.take()) break;
         if (!entry?.version) continue; // skip versionless entries
         // The root ("") and workspace self-entries (e.g. `packages/a`) have
         // no `node_modules/` segment and are skipped.
@@ -890,6 +910,7 @@ export function parseNpmLockfileContentsList(contents: string[]): LockfileResolu
     } else if (lock.dependencies && typeof lock.dependencies === 'object') {
       // lockfileVersion 1: flat `dependencies` map (best-effort, top-level only).
       for (const [name, entry] of Object.entries(lock.dependencies)) {
+        if (!budget.take()) break;
         if (!entry?.version) continue;
         tracker.record(name, entry.version);
       }
@@ -946,7 +967,7 @@ export async function fetchNpmLockfileResolutions(
   fetchedSink?: FetchedManifest[],
 ): Promise<LockfileResolutions> {
   const lockPaths = npmLockfileFetchPaths(manifestPaths, observedLockfilePaths);
-  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths);
+  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths, 'npm');
   // The raw files, for the narrow override (`resolveNarrowNpm`); same reads,
   // no extra request.
   fetchedSink?.push(...fetched);
@@ -1125,6 +1146,7 @@ export function parseYarnLockfileContentsList(contentsList: string[]): LockfileR
 
     let blockNames: string[] = [];
     let blockVersion: string | null = null;
+    const budget = createDeclarationBudget('npm');
 
     const commitBlock = (): void => {
       if (blockVersion !== null) {
@@ -1138,8 +1160,10 @@ export function parseYarnLockfileContentsList(contentsList: string[]): LockfileR
       // Header line: no leading whitespace, ends with ':'.
       if (!/^\s/.test(rawLine) && rawLine.trimEnd().endsWith(':')) {
         commitBlock(); // commit the previous block before starting the new one
-        blockNames = parseYarnDescriptors(rawLine.trimEnd().slice(0, -1));
+        blockNames = [];
         blockVersion = null;
+        if (!budget.take()) break; // the blocks past the budget are not read
+        blockNames = parseYarnDescriptors(rawLine.trimEnd().slice(0, -1));
         continue;
       }
 
@@ -1188,7 +1212,7 @@ export async function fetchYarnLockfileResolutions(
   const observedSet =
     observedLockfilePaths == null ? null : new Set(observedLockfilePaths.map((p) => p.toLowerCase()));
   const lockPaths = observedSet == null ? candidatePaths : candidatePaths.filter((p) => observedSet.has(p.toLowerCase()));
-  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths);
+  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths, 'npm');
   if (fetched.length === 0) return { resolved: new Map(), ambiguous: new Map() };
   return parseYarnLockfileContentsList(fetched.map((f) => f.content));
 }
@@ -1303,6 +1327,9 @@ function parseNpmManifest(content: string): { data: unknown; skipped: boolean; m
   const data = parseNpmJson(content);
   if (!isPlainObject(data)) return { data, skipped: false, misshapen: false };
   const longText = mayHoldLongerText(content, MAX_NPM_NAME_CHARS);
+  // The declarations of the four dependency maps past the per-file budget are
+  // taken out like an entry with an over-long name: `skipped` says so.
+  const budget = createDeclarationBudget('npm');
   let skipped = false;
   let misshapen = false;
   if (!npmNameFits(data.name)) {
@@ -1322,6 +1349,11 @@ function parseNpmManifest(content: string): { data: unknown; skipped: boolean; m
       delete data[field];
       misshapen = true;
       continue;
+    }
+    for (const key of Object.keys(map)) {
+      if (budget.take()) continue;
+      delete map[key];
+      skipped = true;
     }
     // In a file without a text over the name limit only the shape of a spec is left to check.
     if (!longText && !Object.values(map).some(isJsonContainer)) continue;
@@ -1375,7 +1407,7 @@ export async function fetchNpmManifests(
   fetchedSink?: FetchedManifest[],
 ): Promise<ParsedNpmManifest[]> {
   const out: ParsedNpmManifest[] = [];
-  const fetched = await fetchManifestContents(octokit, owner, repo, paths);
+  const fetched = await fetchManifestContents(octokit, owner, repo, paths, 'npm');
   // The raw files with their paths, for the narrow override
   // (`resolveNarrowNpm`); same reads, no extra request.
   fetchedSink?.push(...fetched);

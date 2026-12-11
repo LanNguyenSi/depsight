@@ -24,6 +24,8 @@ const MAX_REASONS = 5;
 interface Tracker {
   reasons: string[];
   omitted: number;
+  /** Bytes of manifest and lockfile content the run has taken in so far (`chargeScanContent`). */
+  contentBytes: number;
   /** Memoized whole-repository check: at most one probe per tracking scope. */
   repoCheck?: Promise<void>;
 }
@@ -69,6 +71,21 @@ export function noteDegraded(source: string, detail: unknown): void {
 }
 
 /**
+ * Take `bytes` of repository file content into the run's content budget.
+ * False, with nothing charged, when that would take the run past `limit` bytes
+ * in all; the caller then does not read the file. Always true outside a
+ * tracking scope, which has no run to count for (the per-file limit of the
+ * caller still applies there).
+ */
+export function chargeScanContent(bytes: number, limit: number): boolean {
+  const tracker = storage.getStore();
+  if (!tracker) return true;
+  if (tracker.contentBytes + bytes > limit) return false;
+  tracker.contentBytes += bytes;
+  return true;
+}
+
+/**
  * A 404 on the git tree or the root listing is ambiguous: the repository may
  * exist and simply have nothing there, or it may be gone (or invisible to the
  * token) so that every read answers 404. `probe` reads the repository itself
@@ -97,7 +114,7 @@ export async function confirmRepositoryReadable(probe: () => Promise<unknown>): 
  * line naming the unreadable sources.
  */
 export async function trackDegraded<T>(fn: () => Promise<T>): Promise<{ value: T; degraded: string | null }> {
-  const tracker: Tracker = { reasons: [], omitted: 0 };
+  const tracker: Tracker = { reasons: [], omitted: 0, contentBytes: 0 };
   const value = await storage.run(tracker, fn);
   if (tracker.reasons.length === 0) return { value, degraded: null };
   const more = tracker.omitted > 0 ? `; +${tracker.omitted} more` : '';

@@ -20,6 +20,8 @@
  * everything after it.
  */
 
+import { createDeclarationBudget } from '@/lib/scan/work-budget';
+
 export interface GradleDependency {
   groupId: string;
   artifactId: string;
@@ -30,13 +32,16 @@ const CONFIGURATIONS = 'implementation|api|compileOnly|runtimeOnly|testImplement
 
 // `implementation 'g:a:v'`, `implementation("g:a:v")`; the quote must follow
 // the configuration name (optionally after `(`), so `platform(...)`,
-// `project(...)`, `files(...)` and catalog references never match.
-const CALL_FORM = new RegExp(String.raw`\b(?:${CONFIGURATIONS})\s*\(?\s*(['\"])([^'\"\n]+)\1`, 'g');
+// `project(...)`, `files(...)` and catalog references never match. The
+// whitespace around the optional `(` is written `\s*(?:\(\s*)?` and not
+// `\s*\(?\s*`: the second spelling can split a run of whitespace between its
+// two `\s*` in every way, which takes quadratic time when no quote follows.
+const CALL_FORM = new RegExp(String.raw`\b(?:${CONFIGURATIONS})\s*(?:\(\s*)?(['\"])([^'\"\n]+)\1`, 'g');
 
 // `implementation group: 'g', name: 'a', version: 'v'` (Groovy) and
 // `implementation(group = "g", name = "a", version = "v")` (Kotlin).
 const MAP_FORM = new RegExp(
-  String.raw`\b(?:${CONFIGURATIONS})\s*\(?\s*group\s*[:=]\s*(['\"])([^'\"\n]+)\1\s*,\s*name\s*[:=]\s*(['\"])([^'\"\n]+)\3(?:\s*,\s*version\s*[:=]\s*(['\"])([^'\"\n]+)\5)?`,
+  String.raw`\b(?:${CONFIGURATIONS})\s*(?:\(\s*)?group\s*[:=]\s*(['\"])([^'\"\n]+)\1\s*,\s*name\s*[:=]\s*(['\"])([^'\"\n]+)\3(?:\s*,\s*version\s*[:=]\s*(['\"])([^'\"\n]+)\5)?`,
   'g',
 );
 
@@ -125,8 +130,12 @@ function isLiteralId(id: string): boolean {
 export function parseGradleDependencies(source: string): GradleDependency[] {
   const text = stripConstraintBlocks(stripComments(source));
   const found: Array<{ index: number; dep: GradleDependency }> = [];
+  // The declarations of both forms count together; the rest of the file is not
+  // read once the budget is spent.
+  const budget = createDeclarationBudget('java');
 
   for (const m of text.matchAll(CALL_FORM)) {
+    if (!budget.take()) break;
     // g:a:v[:classifier][@extension]
     const coordinate = m[2].split('@')[0];
     const parts = coordinate.split(':');
@@ -137,6 +146,7 @@ export function parseGradleDependencies(source: string): GradleDependency[] {
   }
 
   for (const m of text.matchAll(MAP_FORM)) {
+    if (!budget.take()) break;
     const groupId = m[2];
     const artifactId = m[4];
     const version = m[6];

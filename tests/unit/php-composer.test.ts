@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Octokit } from '@/lib/manifest-discovery';
 import { fetchOsvAdvisories } from '@/lib/cve/osv';
+import { trackDegraded } from '@/lib/scan/degraded';
 import { collectPhpDepsResolved, composerConstraintFloor } from '@/lib/manifests/php';
 
 describe('composerConstraintFloor', () => {
@@ -70,6 +71,16 @@ describe('composerConstraintFloor', () => {
     ['~1.2.x-dev', ''],
     ['^1.*-dev', ''],
     ['dev-main-dev', ''],
+    // alternatives split at the first `|`, spacing and empty alternatives included
+    ['  ^1.0  ', '1.0'],
+    ['^1.0 | ^2', '1.0'],
+    ['^1.0|||^2', '1.0'],
+    ['|^1', ''],
+    ['^1.0 |', '1.0'],
+    [' | ^1', ''],
+    ['^1.0\t||\n^2', '1.0'],
+    ['\u00a0^1.0', '1.0'],
+    ['^1.0|\u2028^2', '1.0'],
   ];
   it.each(cases)('%j reads as %j', (constraint, floor) => {
     expect(composerConstraintFloor(constraint)).toBe(floor);
@@ -188,6 +199,58 @@ describe('composer.lock raw response decoding', () => {
     const { octokit } = fakeOctokit(files, () => ({ unexpected: true }));
     const deps = await collectPhpDepsResolved(octokit, 'o', 'r', ['composer.json']);
     expect(deps).toEqual([{ name: 'acme/lib', version: '1.0' }]);
+  });
+});
+
+// A composer.lock arrives through the raw media type, so its size is the one a
+// repository sets (GitHub serves up to 100 MB). The lock limit is 8 MiB and the
+// size of a body is its bytes, whichever form the body arrives in; a lock over
+// it is not parsed and not cut, the floors of composer.json stand, and the run
+// is noted as degraded. Locks of 1 to 8 MiB are the reason the limit is not the
+// one of the other manifests.
+describe('composer.lock byte limit', () => {
+  const MIB = 1_048_576;
+  const LOCK_LIMIT = 8 * MIB;
+  const padTo = (text: string, bytes: number) => text + ' '.repeat(bytes - Buffer.byteLength(text));
+  const files = (lockBytes: number, text = lock({ 'acme/lib': '1.4.2' })) => ({
+    'composer.json': composerJson({ 'acme/lib': '^1.0' }),
+    'composer.lock': padTo(text, lockBytes),
+  });
+  const asString = (t: string) => t;
+  const asBuffer = (t: string) => Buffer.from(t, 'utf-8');
+  const asArrayBuffer = (t: string) => new TextEncoder().encode(t).buffer.slice(0) as ArrayBuffer;
+  const asDataView = (t: string) => new DataView(asArrayBuffer(t));
+
+  const FORMS: Array<[string, (t: string) => unknown]> = [
+    ['a string', asString],
+    ['a Node Buffer', asBuffer],
+    ['an ArrayBuffer', asArrayBuffer],
+    ['a DataView', asDataView],
+  ];
+  const ROWS = FORMS.flatMap(([form, rawAs]) => [
+    { form, rawAs, bytes: 2 * MIB, read: true },
+    { form, rawAs, bytes: LOCK_LIMIT, read: true },
+    { form, rawAs, bytes: LOCK_LIMIT + 1, read: false },
+  ]);
+
+  it.each(ROWS)('a lock of $bytes bytes as $form is read: $read', async ({ rawAs, bytes, read }) => {
+    const { octokit } = fakeOctokit(files(bytes), rawAs);
+    const { value: deps, degraded } = await trackDegraded(() => collectPhpDepsResolved(octokit, 'o', 'r', ['composer.json']));
+
+    expect(deps).toEqual([{ name: 'acme/lib', version: read ? '1.4.2' : '1.0' }]);
+    expect(degraded).toBe(read ? null : `php files over the size limit: a file over ${LOCK_LIMIT} bytes was not read`);
+  });
+
+  it('counts the bytes of a multi-byte lock, not its characters', async () => {
+    // 5,000,000 two-byte characters are 10 MB of lock for 5,000,000 characters of text.
+    const text = lock({ 'acme/lib': '1.4.2', [`acme/${'é'.repeat(5_000_000)}`]: '2.0.0' });
+    expect(text.length).toBeLessThan(LOCK_LIMIT);
+    expect(Buffer.byteLength(text)).toBeGreaterThan(LOCK_LIMIT);
+    const { octokit } = fakeOctokit({ 'composer.json': composerJson({ 'acme/lib': '^1.0' }), 'composer.lock': text });
+    const { value: deps, degraded } = await trackDegraded(() => collectPhpDepsResolved(octokit, 'o', 'r', ['composer.json']));
+
+    expect(deps).toEqual([{ name: 'acme/lib', version: '1.0' }]);
+    expect(degraded).toContain('php files over the size limit');
   });
 });
 

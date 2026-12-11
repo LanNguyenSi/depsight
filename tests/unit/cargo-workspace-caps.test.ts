@@ -5,7 +5,7 @@ import {
   isWorkspaceMember,
   nearestCargoLock,
   parseCargoWorkspace,
-  cargoWorkspaceRegExpCompiles,
+  cargoMemberGlobCompiles,
   MAX_CARGO_WORKSPACE_PATTERN_CHARS,
   MAX_CARGO_WORKSPACE_PATTERNS,
 } from '@/lib/manifests/rust';
@@ -121,38 +121,38 @@ describe('Cargo workspace pattern caps', () => {
   });
 
   describe('isWorkspaceMember compiles each pattern once per workspace', () => {
-    it('repeated calls on one workspace build no new RegExps after the first', () => {
+    it('repeated calls on one workspace compile no new globs after the first', () => {
       const ws = { members: ['crates/*', 'tools/cli', 'apps/*'], exclude: ['crates/old'] };
-      const before = cargoWorkspaceRegExpCompiles.count;
+      const before = cargoMemberGlobCompiles.count;
       expect(isWorkspaceMember(ws, 'crates/a')).toBe(true);
-      const afterFirst = cargoWorkspaceRegExpCompiles.count;
+      const afterFirst = cargoMemberGlobCompiles.count;
       expect(afterFirst - before).toBe(ws.members.length);
       for (let i = 0; i < 50; i++) {
         expect(isWorkspaceMember(ws, `apps/${i}`)).toBe(true);
       }
-      expect(cargoWorkspaceRegExpCompiles.count).toBe(afterFirst);
+      expect(cargoMemberGlobCompiles.count).toBe(afterFirst);
     });
 
     it('a fresh workspace object compiles its patterns again', () => {
-      const before = cargoWorkspaceRegExpCompiles.count;
+      const before = cargoMemberGlobCompiles.count;
       isWorkspaceMember({ members: ['crates/*'], exclude: [] }, 'crates/a');
-      const one = cargoWorkspaceRegExpCompiles.count - before;
+      const one = cargoMemberGlobCompiles.count - before;
       isWorkspaceMember({ members: ['crates/*'], exclude: [] }, 'crates/b');
-      expect(cargoWorkspaceRegExpCompiles.count - before).toBe(one * 2);
+      expect(cargoMemberGlobCompiles.count - before).toBe(one * 2);
     });
   });
 
-  it('a 1 MiB synthetic Cargo.toml resolves within the cap of RegExps', () => {
+  it('a 1 MiB synthetic Cargo.toml resolves within the cap of compiled globs', () => {
     const members = patterns(MAX_CARGO_WORKSPACE_PATTERNS, MAX_CARGO_WORKSPACE_PATTERN_CHARS);
     const toml = workspaceToml(members, []);
     expect(toml.length).toBeGreaterThan(1_000_000);
     const ws = parseCargoWorkspace(toml, 'Cargo.toml');
     expect(ws).not.toBeNull();
-    const before = cargoWorkspaceRegExpCompiles.count;
+    const before = cargoMemberGlobCompiles.count;
     for (let i = 0; i < 400; i++) {
       isWorkspaceMember(ws!, `p${i}-yyy`);
     }
-    const built = cargoWorkspaceRegExpCompiles.count - before;
+    const built = cargoMemberGlobCompiles.count - before;
     expect(built).toBeGreaterThan(0);
     expect(built).toBeLessThanOrEqual(MAX_CARGO_WORKSPACE_PATTERNS);
   }, 30_000);

@@ -1,4 +1,5 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
+import { createDeclarationBudget } from '@/lib/scan/work-budget';
 
 export interface GoModule {
   name: string;
@@ -10,6 +11,7 @@ const DEFAULT_PATHS = ['go.mod'];
 export function parseGoMod(content: string): GoModule[] {
   const modules: GoModule[] = [];
   const lines = content.split('\n');
+  const budget = createDeclarationBudget('go');
 
   let inRequireBlock = false;
 
@@ -20,6 +22,7 @@ export function parseGoMod(content: string): GoModule[] {
     if (trimmed.startsWith('require ') && !trimmed.includes('(')) {
       const match = trimmed.match(/^require\s+(\S+)\s+(v\S+)/);
       if (match) {
+        if (!budget.take()) break;
         modules.push({ name: match[1], version: match[2] });
       }
       continue;
@@ -44,6 +47,7 @@ export function parseGoMod(content: string): GoModule[] {
 
       const match = trimmed.match(/^(\S+)\s+(v\S+)/);
       if (match) {
+        if (!budget.take()) break;
         modules.push({ name: match[1], version: match[2] });
       }
     }
@@ -84,7 +88,7 @@ export async function collectGoDeps(
   manifestPaths: string[] = [],
 ): Promise<GoModule[]> {
   const paths = manifestPaths.length > 0 ? manifestPaths : DEFAULT_PATHS;
-  const contents = await fetchManifestContents(octokit, owner, repo, paths);
+  const contents = await fetchManifestContents(octokit, owner, repo, paths, 'go');
 
   // First pass: collect every locally-declared module path.
   const localModules = new Set<string>();

@@ -131,6 +131,29 @@ implementation 'org.t:top:2.0' // trailing comment`;
   });
 });
 
+// Declarations as the parser has always read them, spacing and layout included.
+// The whitespace around the opening parenthesis is matched without backtracking
+// over a long run of spaces; each row is an input both readers agree on.
+describe('parseGradleDependencies: spacing and layout', () => {
+  const ROWS: Array<[string, Array<{ groupId: string; artifactId: string; version: string }>]> = [
+    ['implementation \'g:a:1.0\'', [{ groupId: 'g', artifactId: 'a', version: '1.0' }]],
+    ['implementation ( \'g:a:1.0\' )', [{ groupId: 'g', artifactId: 'a', version: '1.0' }]],
+    ['implementation(  "g:a:1.0")', [{ groupId: 'g', artifactId: 'a', version: '1.0' }]],
+    ['implementation   group: \'g\', name: \'a\', version: \'1\'', [{ groupId: 'g', artifactId: 'a', version: '1' }]],
+    ['implementation(group = "g", name = "a")', []],
+    ['implementation platform(\'g:bom:1\')', []],
+    ['implementation (group: \'g\', name: \'a\', version: \'1\')', [{ groupId: 'g', artifactId: 'a', version: '1' }]],
+    ['implementation\n\'g:a:1.0\'', [{ groupId: 'g', artifactId: 'a', version: '1.0' }]],
+    ['api(\n \'g:a:1.0\')', [{ groupId: 'g', artifactId: 'a', version: '1.0' }]],
+    ['implementation ( group = \'g\' , name = \'a\' )', []],
+    ['implementationX \'g:a:1.0\'', []],
+    ['constraints {\n implementation \'g:c:1\'\n}\nimplementation \'g:a:2\'', [{ groupId: 'g', artifactId: 'a', version: '2' }]],
+  ];
+  it.each(ROWS)('%j reads as %j', (source, expected) => {
+    expect(parseGradleDependencies(source)).toEqual(expected);
+  });
+});
+
 describe('collectJavaDeps with Gradle files', () => {
   it('parses build.gradle.kts (Kotlin DSL dispatch)', async () => {
     const oct = octokitWith({

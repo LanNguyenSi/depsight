@@ -1,4 +1,5 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
+import { createDeclarationBudget } from '@/lib/scan/work-budget';
 
 export interface ParsedPyDep {
   name: string;
@@ -99,6 +100,7 @@ export function parsePythonLockfileContents(contentsList: string[]): Map<string,
 
   for (const content of contentsList) {
     const lines = content.split('\n');
+    const budget = createDeclarationBudget('python');
     let inBlock = false;
     let blockName: string | null = null;
     let blockVersion: string | null = null;
@@ -110,6 +112,13 @@ export function parsePythonLockfileContents(contentsList: string[]): Map<string,
         // Commit the previous block if it has both required fields
         if (inBlock && blockName !== null && blockVersion !== null) {
           updateIfLower(blockName, blockVersion);
+        }
+        // The block that would start past the budget is not read, nor is the rest.
+        if (!budget.take()) {
+          inBlock = false;
+          blockName = null;
+          blockVersion = null;
+          break;
         }
         // Start a new block
         inBlock = true;
@@ -165,7 +174,7 @@ export async function fetchPythonLockfileResolutions(
   manifestPaths: string[],
 ): Promise<Map<string, string>> {
   const lockPaths = discoverPythonLockfilePaths(manifestPaths);
-  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths);
+  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths, 'python');
   if (fetched.length === 0) return new Map<string, string>();
   return parsePythonLockfileContents(fetched.map((f) => f.content));
 }
@@ -181,15 +190,24 @@ const DEFAULT_PATHS = ['pyproject.toml', 'requirements.txt'];
 export function parsePyprojectToml(content: string): ParsedPyDep[] {
   const deps: ParsedPyDep[] = [];
 
-  // Find the [project] section's dependencies array
-  const depsBlockMatch = /\bdependencies\s*=\s*\[([^\]]*)\]/s.exec(content);
-  if (!depsBlockMatch) return deps;
+  // Find the [project] section's dependencies array: the first `dependencies = [`
+  // and the first `]` after it. When that `[` has no `]` after it, no later
+  // one has either, so the file has no array to read. (A single regex for the
+  // whole array tries every `dependencies = [` against the rest of the file,
+  // which takes time quadratic in their number.)
+  const open = /\bdependencies\s*=\s*\[/.exec(content);
+  if (!open) return deps;
+  const start = open.index + open[0].length;
+  const end = content.indexOf(']', start);
+  if (end === -1) return deps;
 
-  const block = depsBlockMatch[1];
+  const block = content.slice(start, end);
+  const budget = createDeclarationBudget('python');
   // Extract each quoted string from the array
   const entryPattern = /["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = entryPattern.exec(block)) !== null) {
+    if (!budget.take()) break;
     const raw = match[1].trim();
     parseDependencySpec(raw, deps);
   }
@@ -203,15 +221,86 @@ export function parsePyprojectToml(content: string): ParsedPyDep[] {
  */
 export function parseRequirementsTxt(content: string): ParsedPyDep[] {
   const deps: ParsedPyDep[] = [];
+  const budget = createDeclarationBudget('python');
 
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
     // Skip comments, empty lines, and options
     if (!line || line.startsWith('#') || line.startsWith('-')) continue;
+    if (!budget.take()) break;
     parseDependencySpec(line, deps);
   }
 
   return deps;
+}
+
+function isLineTerminator(c: string): boolean {
+  return c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
+}
+
+/**
+ * `spec.replace(/\[.*?\]/, '')`: remove the first `[` that has a `]` after it on
+ * the same line, up to that `]`. One pass: the regex tries every `[` against
+ * the rest of the line, which takes time quadratic in a run of them.
+ */
+function removeFirstBracketPair(spec: string): string {
+  let open = -1;
+  for (let i = 0; i < spec.length; i++) {
+    const c = spec[i];
+    if (c === '[') {
+      if (open === -1) open = i;
+    } else if (c === ']') {
+      if (open !== -1) return spec.slice(0, open) + spec.slice(i + 1);
+    } else if (isLineTerminator(c)) {
+      open = -1;
+    }
+  }
+  return spec;
+}
+
+const NAME_RUN = /[a-zA-Z0-9_.-]+/y;
+const SPACE_RUN = /\s*/y;
+const OPERATOR_RUN = /[><=!~]+/y;
+
+/**
+ * `/^([a-zA-Z0-9_.-]+)\s*(?:[><=!~]+)\s*(.+)$/.exec(spec)` as `[name, rest]`, or
+ * null: a name, optional whitespace, a run of operator characters, optional
+ * whitespace, and a rest that is not empty and holds no line terminator.
+ * Greedy first; when the rest would be empty the whitespace and then the
+ * operators give characters back, as the regex does. Each part is one run of a
+ * single character class, so the time is linear; the regex backtracks through
+ * all splits of the operators and whitespace when a line terminator follows,
+ * which takes quadratic time.
+ */
+function splitNameAndVersion(spec: string): [string, string] | null {
+  NAME_RUN.lastIndex = 0;
+  const name = NAME_RUN.exec(spec);
+  if (!name) return null;
+  SPACE_RUN.lastIndex = name[0].length;
+  const afterName = SPACE_RUN.exec(spec)![0].length + name[0].length;
+  OPERATOR_RUN.lastIndex = afterName;
+  const operators = OPERATOR_RUN.exec(spec);
+  if (!operators) return null;
+  const operatorsEnd = afterName + operators[0].length;
+  SPACE_RUN.lastIndex = operatorsEnd;
+  const spaceEnd = operatorsEnd + SPACE_RUN.exec(spec)![0].length;
+  const lastTerminator = Math.max(
+    spec.lastIndexOf('\n'),
+    spec.lastIndexOf('\r'),
+    spec.lastIndexOf('\u2028'),
+    spec.lastIndexOf('\u2029'),
+  );
+  // The rest starts at the end of the whitespace, or one character earlier
+  // when that leaves it empty; it must start after the last line terminator.
+  const last = spec.length - 1;
+  let restStart = Math.min(spaceEnd, last);
+  if (restStart < operatorsEnd) {
+    // Nothing follows the operators: give one operator character back (it
+    // needs another one in the run to give).
+    restStart = operators[0].length > 1 ? operatorsEnd - 1 : -1;
+  }
+  if (restStart === -1 || restStart <= lastTerminator) return null;
+  return [name[0], spec.slice(restStart)];
 }
 
 /**
@@ -221,14 +310,14 @@ export function parseRequirementsTxt(content: string): ParsedPyDep[] {
 function parseDependencySpec(spec: string, deps: ParsedPyDep[]): void {
   // Remove extras like [security] and environment markers like ; python_version >= "3.8"
   const withoutMarkers = spec.split(';')[0].trim();
-  const withoutExtras = withoutMarkers.replace(/\[.*?\]/, '');
+  const withoutExtras = removeFirstBracketPair(withoutMarkers);
 
   // Split on version operators: ==, >=, <=, ~=, !=, >, <
-  const splitMatch = /^([a-zA-Z0-9_.-]+)\s*(?:[><=!~]+)\s*(.+)$/.exec(withoutExtras);
+  const splitMatch = splitNameAndVersion(withoutExtras);
   if (splitMatch) {
-    const name = splitMatch[1].trim();
+    const name = splitMatch[0].trim();
     // Take only the first version if there are multiple constraints (e.g. ">=1.0,<2.0")
-    const versionPart = splitMatch[2].split(',')[0].trim();
+    const versionPart = splitMatch[1].split(',')[0].trim();
     deps.push({ name, version: versionPart });
   } else {
     // No version specifier
@@ -271,7 +360,7 @@ export async function collectPythonDeps(
   manifestPaths: string[] = [],
 ): Promise<ParsedPyDep[]> {
   const paths = manifestPaths.length > 0 ? manifestPaths : DEFAULT_PATHS;
-  const contents = await fetchManifestContents(octokit, owner, repo, paths);
+  const contents = await fetchManifestContents(octokit, owner, repo, paths, 'python');
 
   // Group manifests by directory, remembering each directory's first
   // appearance so the union stays root-first.

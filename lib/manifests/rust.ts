@@ -1,5 +1,7 @@
 import semver from 'semver';
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
+import { noteDegraded } from '@/lib/scan/degraded';
+import { createDeclarationBudget } from '@/lib/scan/work-budget';
 
 export interface CargoDep {
   name: string;
@@ -55,6 +57,7 @@ export function parseCargoLock(content: string): CargoDep[] {
   let name: string | null = null;
   let version: string | null = null;
   let source: string | null = null;
+  const budget = createDeclarationBudget('rust');
 
   const flush = () => {
     if (inPackage && name && version && source && CRATES_IO_SOURCES.has(source)) {
@@ -68,6 +71,11 @@ export function parseCargoLock(content: string): CargoDep[] {
     if (line.startsWith('[')) {
       flush();
       inPackage = line === '[[package]]';
+      // The package that would start past the budget is not read, nor is the rest.
+      if (inPackage && !budget.take()) {
+        inPackage = false;
+        break;
+      }
       continue;
     }
     if (!inPackage || !line || line.startsWith('#')) continue;
@@ -81,6 +89,24 @@ export function parseCargoLock(content: string): CargoDep[] {
 
   return deps;
 }
+
+/**
+ * Longest version requirement `collectRustDeps` resolves against a lock, and
+ * the characters of requirements it resolves in all (per call, that is per
+ * scanner run and ecosystem). A real requirement is a few comparators of a dozen
+ * characters (`>=1.2, <2`). `semver` parses one at 2.5 microseconds per
+ * character on a long comma-joined chain (1 MB of `1.0,` took 2.5 seconds), and
+ * the check against each locked version of the crate repeats once per
+ * comparator, so one requirement of 100,000 comparators against 9,000 locked
+ * versions is minutes. With the limits a requirement has at most about 200
+ * distinct comparators, and the worst shape tried (270 crates with such a
+ * requirement, each locked in 500 versions, over 15 manifests) took 1.3 seconds
+ * of CPU in one scanner run. A requirement past either limit is
+ * not resolved: the crate keeps the requirement text as its version, as for a
+ * requirement no locked version satisfies, and the scan is noted as degraded.
+ */
+export const MAX_CARGO_REQUIREMENT_CHARS = 1024;
+export const MAX_CARGO_REQUIREMENTS_TOTAL_CHARS = 300_000;
 
 /** A plain numeric requirement such as `1`, `1.2`, `1.2.3` or `1.2.3-rc.1`. */
 const PLAIN_VERSION = /^\d+(\.\d+){0,2}(-[\w.]+)?(\+[\w.]+)?$/;
@@ -155,7 +181,7 @@ export function parseCargoWorkspace(content: string, manifestPath?: string): Car
   const ws: CargoWorkspace = { members: [], exclude: [] };
 
   for (const rawLine of content.split('\n')) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    const line = withoutComment(rawLine).trim();
     if (!key && line.startsWith('[')) {
       inWorkspace = line === '[workspace]';
       if (inWorkspace) found = true;
@@ -187,6 +213,24 @@ export function parseCargoWorkspace(content: string, manifestPath?: string): Car
 }
 
 /**
+ * `line.replace(/#.*$/, '')`: the line up to the first `#` that no line
+ * terminator follows (`.` does not match one, so a `#` before a `\r` inside the
+ * line is not a comment start). One search from the last terminator on; the regex
+ * tries every `#` against the rest of the line, which takes quadratic time in a
+ * run of them when a terminator ends the line.
+ */
+function withoutComment(line: string): string {
+  const lastTerminator = Math.max(
+    line.lastIndexOf('\n'),
+    line.lastIndexOf('\r'),
+    line.lastIndexOf('\u2028'),
+    line.lastIndexOf('\u2029'),
+  );
+  const hash = line.indexOf('#', lastTerminator + 1);
+  return hash === -1 ? line : line.slice(0, hash);
+}
+
+/**
  * Which `parseCargoWorkspace` cap `ws` exceeds, as a phrase to name in the
  * warning (no pattern text), or null when it fits within all caps.
  */
@@ -207,41 +251,128 @@ function overWorkspaceCap(ws: CargoWorkspace): string | null {
 }
 
 /**
- * Member-glob RegExps built by `globToRegExp`. Exported so a test can show the
- * compile-once property (each pattern compiles at most once per workspace
- * object); production logic never reads it.
+ * Member globs built by `compileWorkspace`, one per `members` pattern and
+ * workspace object. Exported so a test can show the compile-once property (each
+ * pattern compiles at most once per workspace object); production logic never
+ * reads it.
  */
-export const cargoWorkspaceRegExpCompiles = { count: 0 };
+export const cargoMemberGlobCompiles = { count: 0 };
 
+/**
+ * Characters compared by member-glob matching for one workspace over a scan: one
+ * step per character of a directory name compared against a pattern. A real
+ * workspace lists a few short patterns and tests them against the directories of
+ * its manifests, which is a few thousand steps. The budget is what a hostile
+ * workspace gets: patterns of 1024 characters tested against long directory
+ * names cost up to a million steps each, and 1000 patterns of them against 100
+ * manifests would be 10^11 steps. Past it a glob counts as not matching (the
+ * manifest then resolves against its nearest lock, as for a workspace over its
+ * pattern caps) and the scan is noted as degraded.
+ */
+export const MAX_CARGO_GLOB_STEPS = 1_000_000;
+
+/** `pattern` without a leading `./` and without trailing `/`. */
 function normalizeGlob(pattern: string): string {
-  return pattern.replace(/^\.\//, '').replace(/\/+$/, '');
+  const start = pattern.startsWith('./') ? 2 : 0;
+  let end = pattern.length;
+  // A loop, not `replace(/\/+$/, '')`: that regex retries every `/` of a run
+  // against the end of the text and takes quadratic time.
+  while (end > start && pattern.charCodeAt(end - 1) === 47) end--;
+  return pattern.slice(start, end);
 }
 
-function globToRegExp(pattern: string): RegExp {
-  const escaped = normalizeGlob(pattern)
-    .split('/')
-    .map((seg) =>
-      seg.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]'),
-    )
-    .join('/');
-  cargoWorkspaceRegExpCompiles.count++;
-  return new RegExp(`^${escaped}$`);
+/**
+ * Does `text` (no `/` in it) match `pattern` (no `/` in it) with `*` for any
+ * run of characters and `?` for one character, everything else literal? The
+ * two-pointer match: a `*` is remembered and, on a mismatch, grows by one
+ * character. Linear in the sum of the lengths for ordinary patterns and at most
+ * their product, where a regex of the same pattern backtracks without bound
+ * (a few `*` between literals take exponential time). Each loop turn is one
+ * step of `budget`; false once it is spent.
+ */
+function matchGlobSegment(pattern: string, text: string, budget: { steps: number }): boolean {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let mark = 0;
+  while (t < text.length) {
+    if (--budget.steps < 0) return false;
+    if (p < pattern.length && pattern[p] === '*') {
+      star = p++;
+      mark = t;
+    } else if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+      p++;
+      t++;
+    } else if (star !== -1) {
+      p = star + 1;
+      t = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === '*') p++;
+  return p === pattern.length;
 }
 
-// The compiled `members` globs of a workspace, built at most once per workspace
-// object and reused by every `isWorkspaceMember` call for it (`RegExp` has no
-// `g`/`y` flag here, so a shared instance stays stateless across `.test`). A
+interface CompiledWorkspace {
+  /** Normalized `members` without `*` or `?`: matched by equality. */
+  literals: Set<string>;
+  /** Normalized `members` with `*` or `?`, split into path segments. */
+  globs: string[][];
+  /** Normalized `members` that name a directory exactly (no `*`, `?` or `[`). */
+  exact: Set<string>;
+  /** Normalized `exclude` entries, each with the prefix they claim (`entry/`). */
+  excludes: Array<{ dir: string; prefix: string }>;
+  /** Glob matching work left (`MAX_CARGO_GLOB_STEPS`). */
+  budget: { steps: number };
+  noted: boolean;
+}
+
+// The compiled `members` and `exclude` of a workspace, built at most once per
+// workspace object and reused by every `isWorkspaceMember` call for it. A
 // WeakMap keeps it off the returned object (so it stays `{ members, exclude }`)
 // and drops the cache with the workspace.
-const memberGlobsCache = new WeakMap<CargoWorkspace, RegExp[]>();
+const compiledWorkspaces = new WeakMap<CargoWorkspace, CompiledWorkspace>();
 
-function compiledMemberGlobs(ws: CargoWorkspace): RegExp[] {
-  let globs = memberGlobsCache.get(ws);
-  if (globs === undefined) {
-    globs = ws.members.map((p) => globToRegExp(p));
-    memberGlobsCache.set(ws, globs);
+function compileWorkspace(ws: CargoWorkspace): CompiledWorkspace {
+  let compiled = compiledWorkspaces.get(ws);
+  if (compiled === undefined) {
+    compiled = {
+      literals: new Set(),
+      globs: [],
+      exact: new Set(),
+      excludes: ws.exclude.map((e) => {
+        const dir = normalizeGlob(e);
+        return { dir, prefix: `${dir}/` };
+      }),
+      budget: { steps: MAX_CARGO_GLOB_STEPS },
+      noted: false,
+    };
+    for (const pattern of ws.members) {
+      const normalized = normalizeGlob(pattern);
+      cargoMemberGlobCompiles.count++;
+      if (/[*?]/.test(normalized)) compiled.globs.push(normalized.split('/'));
+      else compiled.literals.add(normalized);
+      if (!/[*?[]/.test(pattern)) compiled.exact.add(normalized);
+    }
+    compiledWorkspaces.set(ws, compiled);
   }
-  return globs;
+  return compiled;
+}
+
+function matchesAnyMember(compiled: CompiledWorkspace, memberDir: string): boolean {
+  if (compiled.literals.has(memberDir)) return true;
+  if (compiled.globs.length === 0) return false;
+  const segments = memberDir.split('/');
+  for (const glob of compiled.globs) {
+    if (glob.length !== segments.length) continue;
+    if (glob.every((segment, i) => matchGlobSegment(segment, segments[i], compiled.budget))) return true;
+  }
+  if (compiled.budget.steps <= 0 && !compiled.noted) {
+    compiled.noted = true;
+    noteDegraded('rust workspace members', `glob matching over its budget of ${MAX_CARGO_GLOB_STEPS} steps, rest not matched`);
+  }
+  return false;
 }
 
 /**
@@ -253,13 +384,14 @@ function compiledMemberGlobs(ws: CargoWorkspace): RegExp[] {
  * inside one path segment (for example `crates/*`), plus exact paths; a
  * leading `./` and a trailing `/` are ignored.
  *
- * The `members` globs are compiled once per workspace object and reused across
- * calls, so a workspace read from `parseCargoWorkspace` builds at most
- * `MAX_CARGO_WORKSPACE_PATTERNS` RegExps in total no matter how many manifests
- * resolve against it. `parseCargoWorkspace` enforces those caps and the
- * `MAX_CARGO_WORKSPACE_PATTERN_CHARS` per-pattern length, dropping an over-cap
- * `[workspace]` (with a warning) so `nearestCargoLock` never sees one and falls
- * back to the nearest-lock walk.
+ * The `members` and `exclude` entries are normalized and split once per
+ * workspace object and reused across calls, so a workspace read from
+ * `parseCargoWorkspace` compiles at most `MAX_CARGO_WORKSPACE_PATTERNS` patterns
+ * in total no matter how many manifests resolve against it, and the glob
+ * matching work is bounded by `MAX_CARGO_GLOB_STEPS`. `parseCargoWorkspace`
+ * enforces those caps and the `MAX_CARGO_WORKSPACE_PATTERN_CHARS` per-pattern
+ * length, dropping an over-cap `[workspace]` (with a warning) so
+ * `nearestCargoLock` never sees one and falls back to the nearest-lock walk.
  *
  * Not modelled: a `[ workspace ]` header with inner spaces, `package.workspace`
  * pointers, Cargo's implicit membership of path dependencies, `**` as a whole
@@ -267,12 +399,10 @@ function compiledMemberGlobs(ws: CargoWorkspace): RegExp[] {
  * entry naming a parent directory overriding `exclude` (Cargo allows that).
  */
 export function isWorkspaceMember(ws: CargoWorkspace, memberDir: string): boolean {
-  if (!compiledMemberGlobs(ws).some((glob) => glob.test(memberDir))) return false;
-  if (ws.members.some((p) => !/[*?[]/.test(p) && normalizeGlob(p) === memberDir)) return true;
-  return !ws.exclude.some((e) => {
-    const ex = normalizeGlob(e);
-    return memberDir === ex || memberDir.startsWith(`${ex}/`);
-  });
+  const compiled = compileWorkspace(ws);
+  if (!matchesAnyMember(compiled, memberDir)) return false;
+  if (compiled.exact.has(memberDir)) return true;
+  return !compiled.excludes.some((e) => memberDir === e.dir || memberDir.startsWith(e.prefix));
 }
 
 /**
@@ -354,6 +484,7 @@ function workspaceInheritName(line: string): string | null {
  */
 export function parseCargoToml(content: string): CargoDep[] {
   const deps: CargoDep[] = [];
+  const budget = createDeclarationBudget('rust');
   let inDepsSection = false;
 
   for (const rawLine of content.split('\n')) {
@@ -371,12 +502,14 @@ export function parseCargoToml(content: string): CargoDep[] {
 
     const dep = parseDepLine(line);
     if (dep) {
+      if (!budget.take()) break;
       deps.push(dep);
       continue;
     }
 
     const inheritName = workspaceInheritName(line);
     if (inheritName) {
+      if (!budget.take()) break;
       deps.push({ name: inheritName, version: '', inheritsWorkspace: true });
     }
   }
@@ -391,6 +524,7 @@ export function parseCargoToml(content: string): CargoDep[] {
  */
 export function parseCargoWorkspaceDeps(content: string): CargoDep[] {
   const deps: CargoDep[] = [];
+  const budget = createDeclarationBudget('rust');
   let inSection = false;
 
   for (const rawLine of content.split('\n')) {
@@ -404,7 +538,10 @@ export function parseCargoWorkspaceDeps(content: string): CargoDep[] {
     if (!inSection || !line || line.startsWith('#')) continue;
 
     const dep = parseDepLine(line);
-    if (dep) deps.push(dep);
+    if (dep) {
+      if (!budget.take()) break;
+      deps.push(dep);
+    }
   }
 
   return deps;
@@ -441,7 +578,7 @@ export async function collectRustDeps(
   manifestPaths: string[] = [],
 ): Promise<CargoDep[]> {
   const paths = manifestPaths.length > 0 ? manifestPaths : DEFAULT_PATHS;
-  const contents = await fetchManifestContents(octokit, owner, repo, paths);
+  const contents = await fetchManifestContents(octokit, owner, repo, paths, 'rust');
 
   // Pass 1: collect the workspace dependency versions (the table is usually in
   // the workspace root, but is gathered from every manifest defensively).
@@ -459,6 +596,7 @@ export async function collectRustDeps(
     owner,
     repo,
     discoverCargoLockPaths(contents.map((c) => c.path)),
+    'rust',
   );
   for (const { path, content } of lockContents) {
     const locked = new Map<string, string[]>();
@@ -479,6 +617,21 @@ export async function collectRustDeps(
   // Pass 2: union member deps, resolving workspace-inherited versions, then
   // replacing each requirement by the version the lockfile resolved it to.
   const byName = new Map<string, CargoDep>();
+  let requirementChars = 0;
+  const mayResolve = (requirement: string): boolean => {
+    if (
+      requirement.length > MAX_CARGO_REQUIREMENT_CHARS ||
+      requirementChars + requirement.length > MAX_CARGO_REQUIREMENTS_TOTAL_CHARS
+    ) {
+      noteDegraded(
+        'rust requirements over the limit',
+        `a requirement over ${MAX_CARGO_REQUIREMENT_CHARS} characters, or past ${MAX_CARGO_REQUIREMENTS_TOTAL_CHARS} in all, was not resolved against Cargo.lock`,
+      );
+      return false;
+    }
+    requirementChars += requirement.length;
+    return true;
+  };
   for (const { path, content } of contents) {
     const lockPath = nearestCargoLock(path, lockPaths, workspaces);
     const locked = (lockPath && lockedByLock.get(lockPath)) || new Map<string, string[]>();
@@ -487,7 +640,9 @@ export async function collectRustDeps(
       const requirement = dep.inheritsWorkspace
         ? (workspaceVersions.get(dep.name) ?? '')
         : dep.version;
-      const exact = pickLockedVersion(requirement, locked.get(dep.name) ?? []);
+      const lockedVersions = locked.get(dep.name) ?? [];
+      const exact =
+        lockedVersions.length > 0 && mayResolve(requirement) ? pickLockedVersion(requirement, lockedVersions) : null;
       byName.set(dep.name, { name: dep.name, version: exact ?? requirement });
     }
   }

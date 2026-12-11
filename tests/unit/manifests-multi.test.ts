@@ -75,6 +75,44 @@ describe('collectPythonDeps', () => {
     const deps = await collectPythonDeps(oct, 'o', 'r');
     expect(deps).toEqual([{ name: 'numpy', version: '1.0' }]);
   });
+
+  // The shapes of requirement and pyproject text the parsers must keep reading as
+  // they always have, quirks included (a bracket pair is dropped once per line,
+  // a version runs to the end of the line): the single-pass readers replaced
+  // regular expressions that took quadratic time on long lines, and each row is
+  // an input the two agree on.
+  const REQUIREMENT_LINES: Array<[string, Array<{ name: string; version: string }>]> = [
+    ['flask [async] == 2.0\n', [{ name: 'flask', version: '2.0' }]],
+    ['a[b][c]==1\n', [{ name: 'a[c]==1', version: '' }]],
+    ['Foo_Bar.baz>=1.0 ; python_version<"3.9"\n', [{ name: 'Foo_Bar.baz', version: '1.0' }]],
+    ['a==\n', [{ name: 'a', version: '=' }]],
+    ['a ==1.0\r\nb==2.0\r\n', [{ name: 'a', version: '1.0' }, { name: 'b', version: '2.0' }]],
+    ['a[x==1\n', [{ name: 'a[x==1', version: '' }]],
+    ['[x]a==1\n', [{ name: 'a', version: '1' }]],
+    ['a~=1.4,<2\n', [{ name: 'a', version: '1.4' }]],
+    ['# c\nb==1  # trailing\n', [{ name: 'b', version: '1  # trailing' }]],
+    ['a===1.0\n', [{ name: 'a', version: '1.0' }]],
+    ['a[x]\n==1\n', [{ name: 'a', version: '' }, { name: '==1', version: '' }]],
+    ['a>=1.0,!=1.5\n', [{ name: 'a', version: '1.0' }]],
+  ];
+  it.each(REQUIREMENT_LINES)('requirements.txt %j reads as %j', async (text, expected) => {
+    const oct = octokitWith({ 'requirements.txt': text });
+    expect(await collectPythonDeps(oct, 'o', 'r', ['requirements.txt'])).toEqual(expected);
+  });
+
+  const PYPROJECT_TEXTS: Array<[string, Array<{ name: string; version: string }>]> = [
+    ['dependencies = ["a==1", "b[x]>=2"]', [{ name: 'a', version: '1' }]],
+    ['dependencies=[ "a==1" ,\n "b==2" ]\n', [{ name: 'a', version: '1' }, { name: 'b', version: '2' }]],
+    ['[project]\ndependencies = [\n  "a>=1.0",\n  "b",\n]\n', [{ name: 'a', version: '1.0' }, { name: 'b', version: '' }]],
+    ['dependencies = [', []],
+    ['dependencies = ["a==1"', []],
+    ['optional-dependencies = ["a==1"]', [{ name: 'a', version: '1' }]],
+    ['dependencies = []\ndependencies = ["x==1"]', []],
+  ];
+  it.each(PYPROJECT_TEXTS)('pyproject.toml %j reads as %j', async (text, expected) => {
+    const oct = octokitWith({ 'pyproject.toml': text });
+    expect(await collectPythonDeps(oct, 'o', 'r', ['pyproject.toml'])).toEqual(expected);
+  });
 });
 
 describe('collectGoDeps', () => {
@@ -190,6 +228,26 @@ describe('collectJavaDeps', () => {
     const oct = octokitWith({ 'pom.xml': pom });
     const deps = await collectJavaDeps(oct, 'o', 'r', ['pom.xml']);
     expect(deps).toEqual([{ groupId: 'org.managed', artifactId: 'used', version: '1.0' }]);
+  });
+
+  // Tag text as the readers have always taken it: surrounding whitespace is cut,
+  // a tag left open ends the dependency's value, the first of a repeated tag
+  // wins, a dependencyManagement without a closing tag still manages versions.
+  const POM_TEXTS: Array<[string, Array<{ groupId: string; artifactId: string; version: string }>]> = [
+    ['<project><dependency><groupId> org.a </groupId><artifactId>\n a\n</artifactId><version> 1.0 </version></dependency></project>', [{ groupId: 'org.a', artifactId: 'a', version: '1.0' }]],
+    ['<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>${v}</version></dependency><dependency><groupId>g2</groupId><artifactId>b</artifactId><version>2</version></dependency></dependencies></project>', [{ groupId: 'g2', artifactId: 'b', version: '2' }]],
+    ['<dependency><groupId>g</groupId><artifactId>a</artifactId><version>1.0</dependency>', []],
+    ['<dependency><groupId>g</groupId><groupId>h</groupId><artifactId>a</artifactId><version>1</version></dependency>', [{ groupId: 'g', artifactId: 'a', version: '1' }]],
+    ['<dependency>\r<groupId>g</groupId>\r<artifactId>a</artifactId><version>1\r</version></dependency>', [{ groupId: 'g', artifactId: 'a', version: '1' }]],
+    ['<dependencyManagement><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>3</version></dependency></dependencies></dependencyManagement><dependency><groupId>g</groupId><artifactId>a</artifactId></dependency><dependency><groupId>h</groupId><artifactId>b</artifactId><version>1</version></dependency>', [{ groupId: 'g', artifactId: 'a', version: '3' }, { groupId: 'h', artifactId: 'b', version: '1' }]],
+    ['<dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version></dependency><dependency><groupId>g</groupId><artifactId>b</artifactId><version>2</version></dependency>', [{ groupId: 'g', artifactId: 'a', version: '1' }, { groupId: 'g', artifactId: 'b', version: '2' }]],
+    ['<dependencyManagement><dependency><groupId>g</groupId><artifactId>a</artifactId><version>3</version></dependency>', [{ groupId: 'g', artifactId: 'a', version: '3' }]],
+    ['<DEPENDENCY><dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version></dependency>', [{ groupId: 'g', artifactId: 'a', version: '1' }]],
+    ['<dependency><groupId>g</groupId><artifactId>a</artifactId><version>1</version><dependency><groupId>h</groupId><artifactId>b</artifactId><version>2</version></dependency>', [{ groupId: 'g', artifactId: 'a', version: '1' }]],
+  ];
+  it.each(POM_TEXTS)('pom.xml %j reads as %j', async (text, expected) => {
+    const oct = octokitWith({ 'pom.xml': text });
+    expect(await collectJavaDeps(oct, 'o', 'r', ['pom.xml'])).toEqual(expected);
   });
 });
 

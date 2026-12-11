@@ -1243,3 +1243,341 @@ describe('npm resolution: the length limits of names, versions, object keys and 
     expect(conversions).toBe(0);
   });
 });
+
+// Parsers that read repository text must take time proportional to its size.
+// Each row is text one parser took quadratic or worse time on, at a size a
+// manifest may have, and the answer the parser gives for it. The time limit is
+// far above what the linear parsers take (milliseconds) and far below what the
+// earlier ones took (seconds up to minutes at these sizes), so a regression to
+// the old cost fails the row without a loaded host failing it.
+describe('input work limits: text that made a parser take more than linear time', () => {
+  const WORK_LIMIT_MS = 2_000;
+  const sp = (n: number) => ' '.repeat(n);
+  const javaPom = (body: string) => ({ 'pom.xml': body });
+  const RUST_LOCK = (version: string) =>
+    `[[package]]\nname = "serde"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+  const crateOf = (dir: string) => ({ [`${dir}/Cargo.toml`]: '[dependencies]\nserde = "1"\n' });
+
+  const LINEAR = [
+    {
+      site: 'a Composer constraint of 100,000 spaces (floor split)',
+      files: { 'composer.json': composer({ 'a/b': `1.0${sp(100_000)}` }) },
+      queried: ['a/b@1.0'],
+    },
+    {
+      site: 'a pyproject.toml of unclosed dependency arrays',
+      files: { 'pyproject.toml': 'dependencies=['.repeat(30_000) },
+      queried: [],
+    },
+    {
+      site: 'a requirements.txt line of 100,000 opening brackets, then a real line',
+      files: { 'requirements.txt': `${'['.repeat(100_000)}\na==1.0\n` },
+      queried: ['a@1.0'],
+    },
+    {
+      site: 'a pom.xml of unclosed dependency tags',
+      files: javaPom('<dependency>'.repeat(40_000)),
+      queried: [],
+    },
+    {
+      site: 'a pom.xml of unclosed dependencyManagement tags',
+      files: javaPom('<dependencyManagement>'.repeat(20_000)),
+      queried: [],
+    },
+    {
+      site: 'a pom.xml dependency of unclosed groupId tags',
+      files: javaPom(`<dependency>${'<groupId>'.repeat(30_000)}</dependency>`),
+      queried: [],
+    },
+    {
+      site: 'a pom.xml groupId of 80,000 spaces',
+      files: javaPom(`<dependency><groupId>${sp(80_000)}</dependency>`),
+      queried: [],
+    },
+    {
+      site: 'a pom.xml artifactId of 80,000 spaces',
+      files: javaPom(`<dependency><groupId>g</groupId><artifactId>${sp(80_000)}</dependency>`),
+      queried: [],
+    },
+    {
+      site: 'a pom.xml version of 80,000 spaces',
+      files: javaPom(`<dependency><groupId>g</groupId><artifactId>a</artifactId><version>${sp(80_000)}</dependency>`),
+      queried: [],
+    },
+    {
+      site: 'a pom.xml dependency of unclosed version tags',
+      files: javaPom(`<dependency><groupId>g</groupId><artifactId>a</artifactId>${'<version>'.repeat(40_000)}</dependency>`),
+      queried: [],
+    },
+    {
+      site: 'a pom.xml dependencyManagement of unclosed dependency tags',
+      files: javaPom(`<dependencyManagement>${'<dependency>'.repeat(40_000)}`),
+      queried: [],
+    },
+    {
+      site: 'a build.gradle configuration name followed by 60,000 spaces, then a real dependency',
+      files: { 'build.gradle': `implementation${sp(60_000)}\nimplementation 'g:a:1.0'\n` },
+      queried: ['g:a@1.0'],
+    },
+    {
+      site: 'a Cargo.toml workspace member list with a 100,000 character comment line ended by a carriage return',
+      files: {
+        'Cargo.toml': `[workspace]\nmembers = [\n"crates/a",\n${'#'.repeat(100_000)}\r\n]\n`,
+        'Cargo.lock': RUST_LOCK('1.5.0'),
+        ...crateOf('crates/a'),
+        'crates/a/Cargo.lock': RUST_LOCK('1.0.0'),
+      },
+      // a member resolves against the lock of its workspace root
+      queried: ['serde@1.5.0'],
+    },
+    {
+      site: 'a workspace member pattern of 1,023 stars',
+      files: {
+        'Cargo.toml': `[workspace]\nmembers = ["${'*'.repeat(1023)}x"]\n`,
+        ...crateOf('a'.repeat(40)),
+        [`${'a'.repeat(40)}/Cargo.lock`]: RUST_LOCK('1.0.0'),
+      },
+      // the pattern matches no directory here, so the crate keeps its own lock
+      queried: ['serde@1.0.0'],
+    },
+    {
+      site: 'a workspace of 999 member patterns of 1,023 slashes and 100 member crates',
+      files: {
+        'Cargo.toml': `[workspace]\nmembers = ["crates/*",${Array.from({ length: 999 }, () => `"${'/'.repeat(1023)}x"`).join(',')}]\n`,
+        'Cargo.lock': RUST_LOCK('1.5.0'),
+        ...Object.assign({}, ...Array.from({ length: 100 }, (_, i) => crateOf(`crates/c${String(i).padStart(3, '0')}`))),
+      },
+      queried: ['serde@1.5.0'],
+    },
+  ];
+
+  it.each(LINEAR)('$site', async ({ files, queried }) => {
+    const osv = stubOsv();
+    const started = performance.now();
+    const { degraded } = await scan({ files });
+    const took = performance.now() - started;
+
+    expect(osv.queries.map((q) => `${q.name}@${q.version}`).sort()).toEqual(queried);
+    expect(degraded).toBeNull();
+    expect(took).toBeLessThan(WORK_LIMIT_MS);
+  }, 120_000);
+});
+
+// The byte and declaration budgets of one scan (lib/scan/work-budget.ts). The
+// numbers are pinned as literals: they are documented limits (docs/features.md),
+// not incidental values of the constants.
+describe('input work limits: byte and declaration budgets', () => {
+  const MIB = 1_048_576;
+  const padTo = (text: string, bytes: number) => text + ' '.repeat(Math.max(0, bytes - Buffer.byteLength(text)));
+  const queried = (osv: ReturnType<typeof stubOsv>) => osv.queries.map((q) => `${q.name}@${q.version}`).sort();
+
+  describe('one file of a manifest', () => {
+    const SIZES = ENTRY_REPOS.flatMap((repo) => [
+      { repo, bytes: MIB, kept: true },
+      { repo, bytes: MIB + 1, kept: false },
+    ]);
+
+    it.each(SIZES)('$repo.eco file of $bytes bytes is read: $kept', async ({ repo, bytes, kept }) => {
+      const osv = stubOsv();
+      const small = repo.files(3);
+      const [path, text] = Object.entries(small)[0];
+      const { degraded } = await scan({ files: { [path]: padTo(text, bytes) } });
+
+      expect(osv.queries.map((q) => q.name).sort()).toEqual(kept ? repo.names(3).sort() : []);
+      expect(degraded).toBe(kept ? null : `${repo.eco} files over the size limit: a file over ${MIB} bytes was not read`);
+    });
+  });
+
+  describe('a lockfile over the limit counts like a lockfile that could not be read', () => {
+    const NPM_MANIFEST = pkg({ dep: '^1.0.0' });
+    const LOCKS = [
+      {
+        eco: 'npm',
+        manifest: { 'package.json': NPM_MANIFEST },
+        lock: ['package-lock.json', v3({ 'node_modules/dep': '1.5.0' })],
+        resolved: ['dep@1.5.0'],
+        floor: ['dep@1.0.0'],
+      },
+      {
+        eco: 'npm',
+        manifest: { 'package.json': NPM_MANIFEST },
+        lock: ['yarn.lock', yarn([['dep@^1.0.0', '1.5.0']])],
+        resolved: ['dep@1.5.0'],
+        floor: ['dep@1.0.0'],
+      },
+      {
+        eco: 'python',
+        manifest: { 'requirements.txt': 'dep>=1.0\n' },
+        lock: ['uv.lock', '[[package]]\nname = "dep"\nversion = "1.5.0"\n'],
+        resolved: ['dep@1.5.0'],
+        floor: ['dep@1.0'],
+      },
+      {
+        eco: 'rust',
+        manifest: { 'Cargo.toml': '[dependencies]\ndep = "1"\n' },
+        lock: [
+          'Cargo.lock',
+          '[[package]]\nname = "dep"\nversion = "1.5.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n',
+        ],
+        resolved: ['dep@1.5.0'],
+        floor: ['dep@1'],
+      },
+    ];
+
+    it.each(LOCKS)('$eco: $lock.0 over the file limit leaves the declared version, within it resolves', async ({ eco, manifest, lock, resolved, floor }) => {
+      const [lockPath, lockText] = lock;
+      let osv = stubOsv();
+      const within = await scan({ files: { ...manifest, [lockPath]: padTo(lockText, MIB) } });
+      expect(queried(osv)).toEqual(resolved);
+      expect(within.degraded).toBeNull();
+
+      osv = stubOsv();
+      const over = await scan({ files: { ...manifest, [lockPath]: padTo(lockText, MIB + 1) } });
+      expect(queried(osv)).toEqual(floor);
+      expect(over.degraded).toBe(`${eco} files over the size limit: a file over ${MIB} bytes was not read`);
+    });
+  });
+
+  describe('declarations of one file', () => {
+    const LIMIT = 20_000;
+    const nameOf = (i: number) => `d${String(i).padStart(5, '0')}`;
+    const range = (n: number) => Array.from({ length: n }, (_, i) => i);
+    const cargoLock = (n: number) =>
+      range(n)
+        .map((i) => `[[package]]\nname = "${nameOf(i)}"\nversion = "1.0.0"\n`)
+        .join('\n');
+    // A dependency or lock file of `n` declarations, under the byte limit for n = 20,001.
+    const FILES = [
+      { eco: 'npm', what: 'dependencies of a package.json', files: (n: number) => ENTRY_REPOS[0].files(n) },
+      { eco: 'python', what: 'lines of a requirements.txt', files: (n: number) => ENTRY_REPOS[1].files(n) },
+      { eco: 'go', what: 'requires of a go.mod', files: (n: number) => ENTRY_REPOS[2].files(n) },
+      { eco: 'go', what: 'single-line requires of a go.mod', files: (n: number) => ({ 'go.mod': `module example.com/app\n\n${range(n).map((i) => `require example.org/${nameOf(i)} v1.0.0`).join('\n')}\n` }) },
+      { eco: 'python', what: 'entries of a pyproject.toml', files: (n: number) => ({ 'pyproject.toml': `[project]\ndependencies = [\n${range(n).map((i) => `  "${nameOf(i)}==1.0",`).join('\n')}\n]\n` }) },
+      { eco: 'rust', what: 'entries of a workspace dependency table', files: (n: number) => ({ 'Cargo.toml': `[workspace.dependencies]\n${range(n).map((i) => `${nameOf(i)} = "1"`).join('\n')}\n` }) },
+      { eco: 'npm', what: 'entries of a lockfileVersion 1 package-lock.json', files: (n: number) => ({ 'package.json': pkg({ d00000: '*' }), 'package-lock.json': v1(Object.fromEntries(range(n).map((i) => [nameOf(i), '1.0.0']))) }) },
+      { eco: 'java', what: 'dependency blocks of a pom.xml', files: (n: number) => ({ 'pom.xml': `<project><dependencies>${'<dependency></dependency>'.repeat(n)}</dependencies></project>` }) },
+      { eco: 'java', what: 'dependencies of a build.gradle', files: (n: number) => ({ 'build.gradle': range(n).map((i) => `implementation 'g:${nameOf(i)}:1.0'`).join('\n') }) },
+      { eco: 'java', what: 'map-form dependencies of a build.gradle', files: (n: number) => ({ 'build.gradle': range(n).map((i) => `api group:'g',name:'${nameOf(i)}',version:'1'`).join('\n') }) },
+      { eco: 'rust', what: 'dependencies of a Cargo.toml', files: (n: number) => ENTRY_REPOS[4].files(n) },
+      { eco: 'rust', what: 'workspace-inherited dependencies of a Cargo.toml', files: (n: number) => ({ 'Cargo.toml': `[dependencies]\n${range(n).map((i) => `${nameOf(i)}.workspace = true`).join('\n')}\n` }) },
+      { eco: 'rust', what: 'packages of a Cargo.lock', files: (n: number) => ({ 'Cargo.toml': '[dependencies]\nd00000 = "1"\n', 'Cargo.lock': cargoLock(n) }) },
+      { eco: 'php', what: 'entries of a composer.json', files: (n: number) => ENTRY_REPOS[5].files(n) },
+      { eco: 'php', what: 'packages of a composer.lock', files: (n: number) => ({ 'composer.json': composer({}), 'composer.lock': JSON.stringify({ packages: range(n).map((i) => ({ name: `a/${nameOf(i)}`, version: '1.0.0' })) }) }) },
+      { eco: 'python', what: 'packages of a uv.lock', files: (n: number) => ({ 'requirements.txt': 'd00000>=1.0\n', 'uv.lock': cargoLock(n) }) },
+      // the root entry of a lockfile (`""`) is a declaration too
+      { eco: 'npm', what: 'entries of a package-lock.json', files: (n: number) => ({ 'package.json': pkg({ d00000: '*' }), 'package-lock.json': v3(Object.fromEntries(range(n - 1).map((i) => [`node_modules/${nameOf(i)}`, '1.0.0']))) }) },
+      { eco: 'npm', what: 'package blocks of a yarn.lock', files: (n: number) => ({ 'package.json': pkg({ d00000: '*' }), 'yarn.lock': `# yarn lockfile v1\n\n${range(n).map((i) => `${nameOf(i)}@*:\n  version "1.0.0"\n`).join('\n')}` }) },
+    ];
+    const ROWS = FILES.flatMap((row) => [
+      { ...row, n: LIMIT, over: false },
+      { ...row, n: LIMIT + 1, over: true },
+    ]);
+
+    it.each(ROWS)('$n $what: the limit is noted only above $n', async ({ eco, files, n, over }) => {
+      stubOsv();
+      const { degraded } = await scan({ files: files(n) });
+
+      const note = `${eco} declarations over the file limit: the first ${LIMIT} declarations of a file were read, the rest was not`;
+      if (over) expect(degraded).toContain(note);
+      else expect(degraded ?? '').not.toContain('declarations over the file limit');
+      // No file here is near the byte limit, so the limit that stopped it is the declaration limit.
+      expect(degraded ?? '').not.toContain('size limit');
+    }, 60_000);
+  });
+
+  describe('the content of one scan', () => {
+    const manifestOf = (i: number) => padTo(pkg({ [`dep${String(i).padStart(2, '0')}`]: '1.0.0' }), MIB);
+
+    it('reads 16 MiB of manifests and turns the file past it away, naming the ecosystem and the limit', async () => {
+      const osv = stubOsv();
+      const files = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`p${String(i).padStart(2, '0')}/package.json`, manifestOf(i)]));
+      const { degraded } = await scan({ files });
+
+      // Manifests are read in path order, so the 17th is the one that does not fit.
+      expect(queried(osv)).toEqual(Array.from({ length: 16 }, (_, i) => `dep${String(i).padStart(2, '0')}@1.0.0`));
+      expect(degraded).toBe('npm files over the scan size limit: a file past 16777216 bytes of content in the scan was not read');
+    }, 60_000);
+
+    it('counts the files of every ecosystem against one budget', async () => {
+      const osv = stubOsv();
+      const files: Record<string, string> = {};
+      for (let i = 0; i < 10; i++) files[`n${i}/package.json`] = padTo(pkg({ [`dep${i}`]: '1.0.0' }), MIB);
+      for (let i = 0; i < 10; i++) files[`p${i}/requirements.txt`] = padTo(`py${i}==1.0\n`, MIB);
+      const { degraded } = await scan({ files });
+
+      const names = queried(osv).map((q) => q.split('@')[0]);
+      // 16 of the 20 files fit, whichever ecosystem is read first; the rest are turned away.
+      expect(names).toHaveLength(16);
+      expect(degraded).toMatch(/files over the scan size limit: a file past 16777216 bytes of content in the scan was not read/);
+    }, 60_000);
+  });
+
+  describe('Cargo workspace member matching', () => {
+    // A member pattern of a star, 500 `a` and a `b`, tested against a directory
+    // of 1,000 `a`, takes about 250,000 comparisons; 3 of them fit the
+    // 1,000,000 a workspace gets over a scan and 20 do not. The real member
+    // pattern comes last. Within the budget it is a member and resolves against
+    // the root lock, past it the directory counts as no member of the workspace
+    // and keeps its own lock, and the scan says so.
+    const HEAVY = `*${'a'.repeat(500)}b`;
+    const DIR = 'a'.repeat(1000);
+    const lockOf = (version: string) =>
+      `[[package]]\nname = "serde"\nversion = "${version}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
+    const workspace = (heavy: number) => ({
+      'Cargo.toml': `[workspace]\nmembers = [${[...Array.from({ length: heavy }, () => `"${HEAVY}/c*"`), `"${DIR}/c*"`].join(', ')}]\n`,
+      'Cargo.lock': lockOf('1.5.0'),
+      [`${DIR}/c1/Cargo.toml`]: '[dependencies]\nserde = "1"\n',
+      [`${DIR}/c1/Cargo.lock`]: lockOf('1.0.0'),
+    });
+
+    it.each([
+      { heavy: 3, version: '1.5.0', degraded: null },
+      {
+        heavy: 20,
+        version: '1.0.0',
+        degraded: 'rust workspace members: glob matching over its budget of 1000000 steps, rest not matched',
+      },
+    ])('$heavy heavy patterns before the real one: serde is queried at $version', async ({ heavy, version, degraded }) => {
+      const osv = stubOsv();
+      const result = await scan({ files: workspace(heavy) });
+
+      expect(queried(osv)).toEqual([`serde@${version}`]);
+      expect(result.degraded).toBe(degraded);
+    });
+  });
+
+  describe('Cargo requirements', () => {
+    const RUST_LOCK_FOR = (names: string[]) =>
+      names
+        .map((n) => `[[package]]\nname = "${n}"\nversion = "1.0.5"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`)
+        .join('\n');
+    const NOTE =
+      'rust requirements over the limit: a requirement over 1024 characters, or past 300000 in all, was not resolved against Cargo.lock';
+
+    it.each([
+      { what: 'of 1,024 characters', requirement: '1.0,'.repeat(256), resolved: true },
+      { what: 'of 1,025 characters', requirement: `${'1.0,'.repeat(256)}1`, resolved: false },
+    ])('a requirement $what is resolved against the lock: $resolved', async ({ requirement, resolved }) => {
+      const osv = stubOsv();
+      const { degraded } = await scan({
+        files: { 'Cargo.toml': `[dependencies]\nfoo = "${requirement}"\n`, 'Cargo.lock': RUST_LOCK_FOR(['foo']) },
+      });
+
+      expect(queried(osv)).toEqual([resolved ? 'foo@1.0.5' : `foo@${requirement}`]);
+      expect(degraded).toBe(resolved ? null : NOTE);
+    });
+
+    it('resolves requirements up to 300,000 characters in all, and leaves the crate past it at its requirement', async () => {
+      const osv = stubOsv();
+      const names = Array.from({ length: 301 }, (_, i) => `c${String(i).padStart(3, '0')}`);
+      const requirement = '1.0,'.repeat(250);
+      const toml = `[dependencies]\n${names.map((n) => `${n} = "${requirement}"`).join('\n')}\n`;
+      const { degraded } = await scan({ files: { 'Cargo.toml': toml, 'Cargo.lock': RUST_LOCK_FOR(names) } });
+
+      const versions = Object.fromEntries(osv.queries.map((q) => [q.name, q.version]));
+      expect(names.slice(0, 300).every((n) => versions[n] === '1.0.5')).toBe(true);
+      expect(versions.c300).toBe(requirement);
+      expect(degraded).toBe(NOTE);
+    }, 60_000);
+  });
+});
