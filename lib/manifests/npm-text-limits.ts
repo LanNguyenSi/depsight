@@ -28,10 +28,11 @@ function isJsonWhitespace(code: number): boolean {
  * Any backslash sends the text to the full pass. Without one every quote ends or
  * starts a literal, so a longer one leaves more than `limit` characters without
  * a quote. Looking backwards for a quote from the end of each such stretch skips
- * most of an ordinary file. (Searching for `\"` is slow in text full of backslashes.)
+ * most of an ordinary file. (Both searches run backwards because `includes` is
+ * slow in text full of characters that share a byte with the one searched for.)
  */
 export function mayHoldLongerText(text: string, limit: number): boolean {
-  if (text.includes('\\')) return true;
+  if (text.lastIndexOf('\\') !== -1) return true;
   let quote = -1;
   while (quote + limit + 1 < text.length) {
     const next = text.lastIndexOf('"', quote + limit + 1);
