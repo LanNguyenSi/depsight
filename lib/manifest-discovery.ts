@@ -1385,8 +1385,8 @@ function parseNpmManifest(
   const data = parseNpmJson(content);
   if (!isPlainObject(data)) return { data, skipped: false, misshapen: false, kept: 0 };
   const longText = mayHoldLongerText(content, MAX_NPM_NAME_CHARS);
-  // The declarations of the four dependency maps past the per-file budget are
-  // taken out like an entry with an over-long name: `skipped` says so.
+  // The declarations of the four dependency maps and the bundled names past the
+  // budget are taken out like an entry with an over-long name: `skipped` says so.
   //
   // A scanner run reads a package.json twice: for the declarations, and again
   // for the narrow override, which needs a copy of its own. The second read is
@@ -1450,7 +1450,7 @@ function parseNpmManifest(
     if (!Array.isArray(list)) continue;
     // The narrow override refuses a list with an item that is no string.
     if (list.some(isJsonContainer)) misshapen = true;
-    const kept = list.filter((name) => npmNameFits(name));
+    const kept = list.slice(0, takeDeclarations(budget, list.length)).filter((name) => npmNameFits(name));
     if (kept.length === list.length) continue;
     data[field] = kept;
     skipped = true;
@@ -3372,4 +3372,16 @@ async function probeRootManifests(
     else if ((err as { status?: unknown }).status === 404) await confirmWholeRepo(octokit, owner, repo);
     return [];
   }
+}
+
+// How many of `count` declarations `budget` grants, taken one by one. For the
+// names of a `bundleDependencies` / `bundledDependencies` list
+// (`parseNpmManifest`): a bundled name is a declaration like a key of the
+// dependency maps and counts against the same limits of the file and of the
+// scanner run. The narrow override builds an entry of its own per name, so an
+// uncounted list held as many of them as the bytes of a file allow.
+function takeDeclarations(budget: { take(): boolean }, count: number): number {
+  let taken = 0;
+  while (taken < count && budget.take()) taken++;
+  return taken;
 }

@@ -917,6 +917,21 @@ describe('npm resolution: the work of reading declared ranges', () => {
       notQueried: 'opt@1.4.0',
     },
     {
+      // vite and 19,999 bundled names: the 20,000 declarations a file may hold
+      name: 'bundled names up to the declaration limit of a file are all read: the floor is dropped',
+      a: { extra: { bundleDependencies: Array.from({ length: 19_999 }, (_, i) => `b${i}`) } },
+      floorKept: false,
+      degraded: null,
+      queried: [],
+    },
+    {
+      name: 'a bundled name past the declaration limit of a file is left out: no floor is dropped on what is left',
+      a: { extra: { bundleDependencies: Array.from({ length: 20_000 }, (_, i) => `b${i}`) } },
+      floorKept: true,
+      degraded: 'npm declarations over the file limit: the first 20000 declarations of a file were read, the rest was not',
+      queried: [],
+    },
+    {
       name: 'a lockfile entry whose version is an array leaves the lockfile unread: the floor is kept',
       a: { lock: { 'node_modules/zzz': { version: ['a', 'b'] } } as unknown as Record<string, string> },
       floorKept: true,
@@ -1722,15 +1737,20 @@ describe('input work limits: byte and declaration budgets', () => {
       expect(unserved.degraded).toBe(`${eco} files over the size limit: a file over ${MIB} bytes was not read`);
     });
 
-    it('a manifest GitHub serves without content is a file over the limit, not an empty file', async () => {
+    it.each([
+      { how: 'with the encoding "none"', served: { oversize: ['svc/package.json'] }, over: true },
+      { how: 'empty with a size of 2 MiB', served: { emptyWithSize: { 'svc/package.json': 2 * MIB } }, over: true },
+      // an empty file of a size within the limit is an empty file
+      { how: 'empty with a size of 1 MiB', served: { emptyWithSize: { 'svc/package.json': MIB } }, over: false },
+    ])('a manifest GitHub serves $how is a file over the limit, not an empty file: $over', async ({ served, over }) => {
       const osv = stubOsv();
       const { degraded } = await scan({
         files: { 'package.json': NPM_MANIFEST, 'svc/package.json': pkg({ other: '2.0.0' }) },
-        oversize: ['svc/package.json'],
+        ...served,
       });
 
       expect(queried(osv)).toEqual(['dep@1.0.0']);
-      expect(degraded).toBe(`npm files over the size limit: a file over ${MIB} bytes was not read`);
+      expect(degraded).toBe(over ? `npm files over the size limit: a file over ${MIB} bytes was not read` : null);
     });
   });
 
@@ -1745,6 +1765,8 @@ describe('input work limits: byte and declaration budgets', () => {
     // A dependency or lock file of `n` declarations, under the byte limit for n = 20,001.
     const FILES = [
       { eco: 'npm', what: 'dependencies of a package.json', files: (n: number) => ENTRY_REPOS[0].files(n) },
+      // a bundled name counts like a key of the dependency maps, in either spelling of the list
+      { eco: 'npm', what: 'declarations of a package.json, half of them names in its two bundled lists', files: (n: number) => ({ 'package.json': JSON.stringify({ name: 'app', dependencies: Object.fromEntries(range(10_000).map((i) => [nameOf(i), '1.0.0'])), bundleDependencies: range(5_000).map(nameOf), bundledDependencies: range(n - 15_000).map(nameOf) }) }) },
       { eco: 'python', what: 'lines of a requirements.txt', files: (n: number) => ENTRY_REPOS[1].files(n) },
       { eco: 'go', what: 'requires of a go.mod', files: (n: number) => ENTRY_REPOS[2].files(n) },
       { eco: 'go', what: 'single-line requires of a go.mod', files: (n: number) => ({ 'go.mod': `module example.com/app\n\n${range(n).map((i) => `require example.org/${nameOf(i)} v1.0.0`).join('\n')}\n` }) },
@@ -1966,11 +1988,15 @@ describe('input work limits: byte and declaration budgets', () => {
   describe('declarations of one scan', () => {
     const NOTE = 'npm declarations over the scan limit: the first 200000 declarations of the scan were read, the rest was not';
     const full = ENTRY_REPOS[0].files(20_000)['package.json'];
+    // A bundled name is a declaration too.
+    const bundling = JSON.stringify({ name: 'b', bundleDependencies: Array.from({ length: 20_000 }, (_, i) => `b${i}`) });
 
     it.each([
-      { what: 'exactly 200,000', last: pkg({}), over: false },
-      { what: '200,001', last: pkg({ one: '1.0.0' }), over: true },
-    ])('$what declarations in ten full manifests and one more file: noted $over', async ({ last, over }) => {
+      { what: 'exactly 200,000', full, last: pkg({}), over: false },
+      { what: '200,001', full, last: pkg({ one: '1.0.0' }), over: true },
+      { what: 'exactly 200,000 bundled names as', full: bundling, last: pkg({}), over: false },
+      { what: '200,001 bundled names as', full: bundling, last: JSON.stringify({ bundledDependencies: ['one'] }), over: true },
+    ])('$what declarations in ten full manifests and one more file: noted $over', async ({ full, last, over }) => {
       stubOsv();
       const files = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`p${i}/package.json`, full]));
       const { degraded } = await scan({ files: { ...files, 'p99/package.json': last } });
@@ -2000,17 +2026,28 @@ describe('input work limits: byte and declaration budgets', () => {
     ].join('');
     // Admits the prerelease versions of 1.0.7 only.
     const REQUIREMENT = ['>=1.0.7-a', '<1.0.8', ...Array.from({ length: 29 }, (_, i) => `>=0.${i + 1}.0`)].join(', ');
-    const MANIFEST = `[dependencies]\n${crates.map((name) => `${name} = "${REQUIREMENT}"`).join('\n')}\n`;
+    const manifest = (heavy: number) =>
+      `[dependencies]\n${crates.slice(0, heavy).map((name) => `${name} = "${REQUIREMENT}"`).join('\n')}\n`;
+    // One comparator more: 33 * 50 * 125 = 206,250 steps, over the 200,000 that 49 crates leave.
+    const WIDER = `${REQUIREMENT}, >=0.30.0`;
 
     it.each([
-      { what: 'exactly the 10,000,000 steps', last: '', lastQuery: [] as string[], degraded: null },
-      { what: 'three steps more', last: 'zz = "1"\n', lastQuery: ['zz@1'], degraded: WORK_NOTE('rust') },
-    ])('a scan that needs $what: degraded $degraded', async ({ last, lastQuery, degraded }) => {
+      { what: 'exactly the 10,000,000 steps', heavy: 50, last: '', lastQuery: [] as string[], degraded: null },
+      { what: 'three steps more', heavy: 50, last: 'zz = "1"\n', lastQuery: ['zz@1'], degraded: WORK_NOTE('rust') },
+      {
+        // a refused requirement ends the resolving: the cheap one after it would still fit in what is left
+        what: 'more than is left for one requirement, with a cheap one after it',
+        heavy: 49,
+        last: `c49 = "${WIDER}"\nzz = "1"\n`,
+        lastQuery: [`c49@${WIDER}`, 'zz@1'],
+        degraded: WORK_NOTE('rust'),
+      },
+    ])('a scan that needs $what: degraded $degraded', async ({ heavy, last, lastQuery, degraded }) => {
       const osv = stubOsv();
-      const result = await scan({ files: { 'Cargo.toml': MANIFEST + last, 'Cargo.lock': LOCK } });
+      const result = await scan({ files: { 'Cargo.toml': manifest(heavy) + last, 'Cargo.lock': LOCK } });
 
       // The requirement the budget did not reach stays as declared: no lock, no wrong version.
-      expect(queried(osv)).toEqual([...crates.map((name) => `${name}@1.0.7-${PRE}`), ...lastQuery]);
+      expect(queried(osv)).toEqual([...crates.slice(0, heavy).map((name) => `${name}@1.0.7-${PRE}`), ...lastQuery]);
       expect(result.degraded).toBe(degraded);
     }, 60_000);
 
@@ -2143,10 +2180,17 @@ describe('input work limits: byte and declaration budgets', () => {
         queried: [`foo@<2, ${lowerBounds(32)}`],
         degraded: 'rust requirements over the limit: a requirement of more than 32 comparators was not resolved against Cargo.lock',
       },
-    ])('a requirement $what is queried as $queried', async ({ requirement, queried: expected, degraded: note }) => {
+      // With no range to test, the highest locked version is taken, and build
+      // metadata decides between versions that are equal otherwise: not their order in the lock.
+      { what: 'that is no range, locked at +1 then +2', requirement: 'stable', locked: ['1.0.0+1', '1.0.0+2'], queried: ['foo@1.0.0+2'], degraded: null },
+      { what: 'that is no range, locked at +2 then +1', requirement: 'stable', locked: ['1.0.0+2', '1.0.0+1'], queried: ['foo@1.0.0+2'], degraded: null },
+    ])('a requirement $what is queried as $queried', async ({ requirement, locked, queried: expected, degraded: note }) => {
       const osv = stubOsv();
+      const lock = locked
+        ? locked.map((v) => `[[package]]\nname = "foo"\nversion = "${v}"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`).join('\n')
+        : RUST_LOCK_FOR(['foo']);
       const { degraded } = await scan({
-        files: { 'Cargo.toml': `[dependencies]\nfoo = "${requirement}"\n`, 'Cargo.lock': RUST_LOCK_FOR(['foo']) },
+        files: { 'Cargo.toml': `[dependencies]\nfoo = "${requirement}"\n`, 'Cargo.lock': lock },
       });
 
       expect(queried(osv)).toEqual(expected);

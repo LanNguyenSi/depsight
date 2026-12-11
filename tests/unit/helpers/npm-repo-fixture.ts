@@ -23,6 +23,8 @@ export interface Scenario {
   fail?: string[];
   /** Paths GitHub serves empty (`encoding: "none"`) unless the raw media type is asked for (files over 1 MB). */
   oversize?: string[];
+  /** Paths GitHub serves with empty base64 content and this `size` in bytes. */
+  emptyWithSize?: Record<string, number>;
   /** Milliseconds a path's content read takes to answer; the others answer at once. */
   delays?: Record<string, number>;
   /** The git tree comes back truncated (no observed lockfile set). */
@@ -37,6 +39,7 @@ const state: {
   files: Record<string, string>;
   fail: Set<string>;
   oversize: Set<string>;
+  emptyWithSize: Record<string, number>;
   delays: Record<string, number>;
   reads: string[];
   truncated: boolean;
@@ -44,6 +47,7 @@ const state: {
   files: {},
   fail: new Set(),
   oversize: new Set(),
+  emptyWithSize: {},
   delays: {},
   reads: [],
   truncated: false,
@@ -90,6 +94,8 @@ export function githubMockModule() {
             if (mediaType?.format === 'raw') return { data: state.files[path] };
             // The default type serves no content for a file over 1 MB.
             if (state.oversize.has(path)) return { data: { content: '', encoding: 'none' } };
+            const size = state.emptyWithSize[path];
+            if (size !== undefined) return { data: { content: '', encoding: 'base64', size } };
             return { data: { content: Buffer.from(state.files[path]).toString('base64') } };
           },
           get: async () => ({ data: { default_branch: 'main' } }),
@@ -110,6 +116,7 @@ export function loadRepo(scenario: Scenario): void {
   state.files = files;
   state.fail = new Set(scenario.fail ?? []);
   state.oversize = new Set(scenario.oversize ?? []);
+  state.emptyWithSize = scenario.emptyWithSize ?? {};
   state.delays = scenario.delays ?? {};
   state.reads = [];
   state.truncated = Boolean(scenario.truncated);

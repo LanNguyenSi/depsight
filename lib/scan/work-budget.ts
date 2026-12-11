@@ -21,13 +21,13 @@
 //                 versions)
 //
 // Measured on this code (Node 26, one core, CPU time of one scanner run in a
-// process of its own): of 81 input shapes built to be slow, each as large as
-// the limits admit (mostly 15 files of 1 MiB), the slowest took 1.4 seconds,
-// 200,000 npm alias declarations. The slowest shape that
-// only the byte limits hold, 15 Cargo.toml of 1 MiB made of two-character
-// lines, took 1.1 seconds. Eight repositories that combine such shapes of
-// several ecosystems took at most 1.7 seconds. The numbers are from one host
-// and say what the limits were sized against, not what a scan takes elsewhere.
+// process of its own) on input shapes built to be slow, as large as the limits
+// admit: 200,000 npm alias declarations took 1.4 seconds, 15 Cargo.toml of
+// 1 MiB made of two-character lines 1.1 seconds, and the slowest one, an npm
+// workspace of nine members 16 directories deep with 19,800 dependencies each,
+// 2.0 seconds. These are some shapes on one host: what the limits were sized
+// against, no upper bound for a scan. What the limits do not hold is listed at
+// the end of this file.
 //
 // A file over a byte limit is never parsed and never cut: a cut file would read
 // as a valid file with fewer entries. It counts as a file that could not be
@@ -275,3 +275,16 @@ export function spendWork(work: WorkSteps, steps: number, ecosystem: string): bo
   noteWorkSpent(ecosystem);
   return false;
 }
+
+// What the limits above do not hold:
+//
+//   - Looking up a declaration of an npm workspace member in the root lockfile
+//     walks the parent folders of the member (`workspaceMemberLockKey`), once
+//     per declaration and pass. That is not counted in steps; the slowest
+//     shape named at the top of this file is slow because of it.
+//   - A file that arrives after the content budget of the run is used up is
+//     still requested and decoded before it is turned away
+//     (`fetchManifestContents`), so the requests and the decoding of a scan
+//     grow with the number and size of the manifest files of the repository.
+//   - Memory. The limits bound the bytes parsed and the declarations kept, not
+//     what `JSON.parse` allocates for a file within the byte limit.
