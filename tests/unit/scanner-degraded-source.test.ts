@@ -12,12 +12,15 @@ import { scanLicenses } from '@/lib/license/scanner';
 import { scanDependencies } from '@/lib/deps/scanner';
 import { failingScanners, getScannerStatuses } from '@/lib/scan/freshness';
 import { runPostScanHooks } from '@/lib/alerts/post-scan';
+import { ENTRY_REPOS } from './helpers/entry-cap-repos';
 
 const { store, gh } = vi.hoisted(() => {
   const store = {
     repo: {} as Record<string, unknown>,
     scans: [] as Array<Record<string, unknown>>,
     nextScanId: 1,
+    /** Rows handed to createMany per table, summed over the run. */
+    rows: { advisory: 0, licenseResult: 0, dependency: 0 },
   };
   const gh = {
     getTree: vi.fn(),
@@ -54,9 +57,9 @@ vi.mock('@/lib/prisma', () => {
   const tx = {
     repo: repoApi,
     scan: scanApi,
-    advisory: { createMany: vi.fn(async () => ({})) },
-    licenseResult: { createMany: vi.fn(async () => ({})) },
-    dependency: { createMany: vi.fn(async () => ({})) },
+    advisory: { createMany: vi.fn(async ({ data }: { data: unknown[] }) => ((store.rows.advisory += data.length), {})) },
+    licenseResult: { createMany: vi.fn(async ({ data }: { data: unknown[] }) => ((store.rows.licenseResult += data.length), {})) },
+    dependency: { createMany: vi.fn(async ({ data }: { data: unknown[] }) => ((store.rows.dependency += data.length), {})) },
   };
   return {
     prisma: {
@@ -216,6 +219,7 @@ beforeEach(() => {
   };
   store.scans = [];
   store.nextScanId = 1;
+  store.rows = { advisory: 0, licenseResult: 0, dependency: 0 };
   for (const fn of Object.values(gh)) fn.mockReset();
   setGitHub({});
   setFetch();
@@ -582,4 +586,79 @@ describe('degraded reason on the completed scan row and the scan.completed hook'
     expect(reason.length).toBeGreaterThan(0);
     expect(reason.length).toBeLessThanOrEqual(500);
   });
+});
+
+// The per-scan limit is 5000 entries per ecosystem, pinned as a literal (a
+// documented contract). Above it the scan keeps the first entries in manifest
+// order, stores them, and counts as degraded: no success time, a reason with
+// ecosystem and counts but no package names.
+describe('dependency entry limit', () => {
+  /** OSV answers "nothing"; every other host answers 404, so each entry becomes one unknown row. */
+  function setCountingFetch() {
+    const registryUrls: string[] = [];
+    let osvQueries = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: { body?: string }) => {
+        const url = String(input);
+        if (url.includes('api.osv.dev/v1/querybatch')) {
+          const { queries } = JSON.parse(init!.body!) as { queries: unknown[] };
+          osvQueries += queries.length;
+          return jsonResponse({ results: queries.map(() => ({})) });
+        }
+        registryUrls.push(url);
+        return new Response('{}', { status: 404 });
+      }),
+    );
+    // The per-batch pause of the registry scanners is not what is under test.
+    vi.stubGlobal('setTimeout', (fn: () => void) => {
+      queueMicrotask(fn);
+      return 0;
+    });
+    return { registryUrls, osvQueries: () => osvQueries };
+  }
+
+  const rowsOf = (scanner: Scanner) =>
+    scanner === 'license' ? store.rows.licenseResult : scanner === 'deps' ? store.rows.dependency : 0;
+
+  const OVER = ENTRY_REPOS.flatMap((repo) => SCANNERS.map((scanner) => ({ repo, scanner })));
+
+  it.each(OVER)(
+    '$repo.eco with 5001 entries: the $scanner scanner keeps 5000, stores them and is degraded',
+    async ({ repo, scanner }) => {
+      seedHealthyAtT1();
+      const files = repo.files(5001);
+      setGitHub({ tree: { paths: Object.keys(files) }, files });
+      const fetched = setCountingFetch();
+
+      await runners[scanner]();
+
+      const reason = `${repo.eco} dependency entries capped: kept 5000 of 5001`;
+      expectDegraded(scanner, reason);
+      expect(store.scans).toHaveLength(1);
+      expect(store.scans[0].status).toBe('COMPLETED');
+      expect(store.scans[0].degradedReason).toBe(reason);
+      if (scanner === 'cve') expect(fetched.osvQueries()).toBe(5000);
+      else {
+        expect(rowsOf(scanner)).toBe(5000);
+        // Go module licenses are not looked up anywhere; every other entry is one registry request.
+        expect(fetched.registryUrls).toHaveLength(scanner === 'license' && repo.eco === 'go' ? 0 : 5000);
+      }
+    },
+    60_000,
+  );
+
+  it.each(SCANNERS)('npm with exactly 5000 entries: the %s scanner is not degraded', async (scanner) => {
+    seedHealthyAtT1();
+    const files = ENTRY_REPOS[0].files(5000);
+    setGitHub({ tree: { paths: Object.keys(files) }, files });
+    const fetched = setCountingFetch();
+
+    await runners[scanner]();
+
+    expectSuccess(scanner);
+    expect(store.scans[0].degradedReason).toBeNull();
+    if (scanner === 'cve') expect(fetched.osvQueries()).toBe(5000);
+    else expect(rowsOf(scanner)).toBe(5000);
+  }, 60_000);
 });

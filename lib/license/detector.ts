@@ -6,6 +6,7 @@ import {
   unionNpmDeps,
 } from '@/lib/manifest-discovery';
 import { noteDegraded } from '@/lib/scan/degraded';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import {
   fetchRegistryBody,
   NPM_LATEST_MAX_BYTES,
@@ -74,7 +75,7 @@ export async function detectLicenses(
     const manifests = await fetchNpmManifests(octokit, owner, repo, manifestPaths);
 
     if (manifests.length > 0) {
-      const depEntries: LicenseEntry[] = unionNpmDeps(manifests).map((d) => ({
+      const depEntries: LicenseEntry[] = capDependencyEntries(unionNpmDeps(manifests), 'npm').map((d) => ({
         packageName: d.name,
         version: d.versionSpec,
         license: 'UNKNOWN',

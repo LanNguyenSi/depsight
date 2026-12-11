@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectRustDeps } from '@/lib/manifests/rust';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { LicenseEntry } from './detector';
 import { classifyLicense, type LicenseClassification } from './classifier';
 import {
@@ -74,7 +75,10 @@ export async function scanRustLicenses(
   const octokit = createGitHubClient(accessToken);
   const licenses: LicenseEntry[] = [];
 
-  const parsedDeps = await collectRustDeps(octokit, owner, repo, manifestPaths);
+  const parsedDeps = capDependencyEntries(
+    await collectRustDeps(octokit, owner, repo, manifestPaths),
+    'rust',
+  );
   if (parsedDeps.length === 0) return [];
 
   const BATCH_SIZE = 10;

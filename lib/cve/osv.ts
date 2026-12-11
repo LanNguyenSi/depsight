@@ -35,6 +35,7 @@ import { collectRustDeps } from '@/lib/manifests/rust';
 import { collectPhpDepsResolved } from '@/lib/manifests/php';
 import type { GitHubAdvisory, Severity } from '@/lib/cve/github-advisories';
 import { noteDegraded } from '@/lib/scan/degraded';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 // ---- Pure helpers ----------------------------------------------------------
@@ -690,25 +691,29 @@ export async function collectNpmReportVersions(
     observedTreeFacts,
     prefetched,
   );
+  const index = npmReportIndex(manifests, narrow, options);
   return unionNpmDeps(manifests).map(({ name, versionSpec }) => ({
     name,
     strip: versionSpec.replace(/^[^0-9]*/, ''),
-    raisedTo: raisedNpmVersion(name, versionSpec, narrow, manifests, options),
+    raisedTo: raisedNpmVersion(name, versionSpec, narrow, index, options),
   }));
 }
 
 /**
- * Does a manifest the scan read declare `name` outside `dependencies` and
+ * The names a manifest the scan read declares outside `dependencies` and
  * `devDependencies`: in `optionalDependencies`, `peerDependencies` (whether or
  * not `peerDependenciesMeta` marks it optional) or `bundleDependencies` /
- * `bundledDependencies`? An `npm:` alias declares its target. The row is
+ * `bundledDependencies`. An `npm:` alias declares its target. The row is
  * raised only from `dependencies` and `devDependencies` declarations, so a row
  * raised beside such a declaration could skip the version its project installs. A map or list of another
  * shape is skipped here: the narrow proof counts that manifest as unread and
  * refuses to prove any name, so the row keeps the floor anyway. A boolean
  * `bundleDependencies` bundles the `dependencies`, which are declared there.
+ * Built once per report over all manifests together, so a name is looked up
+ * instead of every manifest being walked per name.
  */
-function declaredOutsideDeps(manifests: ParsedNpmManifest[], name: string): boolean {
+function declaredOutsideDeps(manifests: ParsedNpmManifest[]): Set<unknown> {
+  const names = new Set<unknown>();
   for (const manifest of manifests) {
     const raw = manifest as Record<string, unknown>;
     for (const field of ['optionalDependencies', 'peerDependencies'] as const) {
@@ -716,27 +721,62 @@ function declaredOutsideDeps(manifests: ParsedNpmManifest[], name: string): bool
       if (typeof map !== 'object' || map === null) continue;
       for (const [key, spec] of Object.entries(map)) {
         const alias = typeof spec === 'string' ? parseNpmAlias(spec) : null;
-        if ((alias ? alias.realName : key) === name) return true;
+        names.add(alias ? alias.realName : key);
       }
     }
     for (const field of ['bundleDependencies', 'bundledDependencies'] as const) {
       const list = raw[field];
-      if (Array.isArray(list) && list.includes(name)) return true;
+      if (Array.isArray(list)) for (const entry of list) names.add(entry);
     }
   }
-  return false;
+  return names;
+}
+
+/**
+ * What `raisedNpmVersion` looks up per name, each built on first use and once
+ * per report: the names declared outside `dependencies` / `devDependencies`,
+ * and the narrow additions of the selected list grouped by name (in list
+ * order). Lazy so a report that never reaches a lookup builds nothing.
+ */
+interface NpmReportIndex {
+  declaredOutside(name: string): boolean;
+  additionVersions(name: string): string[];
+}
+
+function npmReportIndex(
+  manifests: ParsedNpmManifest[],
+  narrow: NarrowNpmResolution,
+  options?: NpmReportOptions,
+): NpmReportIndex {
+  let outside: Set<unknown> | undefined;
+  let additions: Map<string, string[]> | undefined;
+  return {
+    declaredOutside: (name) => (outside ??= declaredOutsideDeps(manifests)).has(name),
+    additionVersions: (name) => {
+      if (additions === undefined) {
+        additions = new Map();
+        // The age report's additions also hold the versions of nested standalone manifests.
+        for (const addition of options?.overridesDoNotBlock ? narrow.additionsForReport : narrow.additions) {
+          const versions = additions.get(addition.name);
+          if (versions) versions.push(addition.version);
+          else additions.set(addition.name, [addition.version]);
+        }
+      }
+      return additions.get(name) ?? [];
+    },
+  };
 }
 
 function raisedNpmVersion(
   name: string,
   versionSpec: string,
   narrow: NarrowNpmResolution,
-  manifests: ParsedNpmManifest[],
+  index: NpmReportIndex,
   options?: NpmReportOptions,
 ): string | null {
   const proofFloor = manifestFloor(versionSpec);
   if (proofFloor === null) return null;
-  if (declaredOutsideDeps(manifests, name)) return null;
+  if (index.declaredOutside(name)) return null;
   // Default: the CVE scan's proof (`dropSafe`), which `overrides` block. The
   // age report asks for its own reading (`dropSafeForReport`), which they do not.
   const proven = options?.overridesDoNotBlock
@@ -744,10 +784,8 @@ function raisedNpmVersion(
     : narrow.dropSafe(name, proofFloor);
   if (!proven) return null;
   let lowest: string | null = null;
-  // The age report's additions also hold the versions of nested standalone manifests.
-  for (const addition of options?.overridesDoNotBlock ? narrow.additionsForReport : narrow.additions) {
-    if (addition.name !== name) continue;
-    if (lowest === null || semver.lt(addition.version, lowest)) lowest = addition.version;
+  for (const version of index.additionVersions(name)) {
+    if (lowest === null || semver.lt(version, lowest)) lowest = version;
   }
   // Never below the floor: a lowest addition under it (a `*` declarer locked at
   // an older major beside a ranged one) is no raise, so the floor strip stays.
@@ -1134,6 +1172,9 @@ export async function fetchOsvAdvisories(
         noteDegraded(`OSV dependency collection${tag}`, err);
         continue;
       }
+      // The cut sits behind everything `collectDeps` needs the full list for
+      // (narrow override, lockfile maps, repo-local names), see entry-cap.ts.
+      deps = capDependencyEntries(deps, target.eco);
       if (deps.length === 0) continue;
 
       const vulnToDeps = await queryOsvBatches(deps, target.osvEco, tag);

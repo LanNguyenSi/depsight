@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectRustDeps } from '@/lib/manifests/rust';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { DependencyInfo, DependencyStatus } from './age-checker';
 import {
   CRATES_IO_CRATE_MAX_BYTES,
@@ -75,7 +76,10 @@ export async function scanRustDeps(
   const octokit = createGitHubClient(accessToken);
   const deps: DependencyInfo[] = [];
 
-  const parsedDeps = await collectRustDeps(octokit, owner, repo, manifestPaths);
+  const parsedDeps = capDependencyEntries(
+    await collectRustDeps(octokit, owner, repo, manifestPaths),
+    'rust',
+  );
   if (parsedDeps.length === 0) return [];
 
   const BATCH_SIZE = 10;

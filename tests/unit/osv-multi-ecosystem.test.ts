@@ -28,7 +28,8 @@ import { fetchOsvAdvisories, osvScanTargets } from '@/lib/cve/osv';
 import type { EcosystemInfo } from '@/lib/ecosystem';
 import { detectEcosystem } from '@/lib/manifest-discovery';
 import { trackDegraded } from '@/lib/scan/degraded';
-import { loadRepo, type Scenario } from './helpers/npm-repo-fixture';
+import { loadRepo, v3, type Scenario } from './helpers/npm-repo-fixture';
+import { ENTRY_REPOS } from './helpers/entry-cap-repos';
 import { WORKSPACE_SCENARIOS } from './helpers/npm-workspace-scenarios';
 
 const pkg = (deps: Record<string, string>) => JSON.stringify({ name: 'p', dependencies: deps });
@@ -486,4 +487,101 @@ describe('osvScanTargets', () => {
       osvScanTargets(info({ ecosystem: 'python', manifestPathsByEcosystem: byEco })).map((t) => t.eco),
     ).toEqual(['python', 'npm', 'php']);
   });
+});
+
+// The per-scan limit is 5000 entries per ecosystem. It is pinned as a literal:
+// the number is a documented contract (docs/features.md), not an incidental
+// detail of the constant.
+describe('dependency entry limit (5000 per ecosystem)', () => {
+  const queriedNames = (osv: ReturnType<typeof stubOsv>) => osv.queries.map((q) => q.name).sort();
+
+  const CASES = ENTRY_REPOS.flatMap((repo) => [
+    { repo, found: 5000, kept: 5000 },
+    { repo, found: 5001, kept: 5000 },
+  ]);
+
+  it.each(CASES)(
+    '$repo.eco with $found entries queries $kept and degrades only above the limit',
+    async ({ repo, found, kept }) => {
+      const osv = stubOsv();
+      const { degraded } = await scan({ files: repo.files(found) });
+
+      // The first entries in manifest order survive, the tail is cut.
+      expect(queriedNames(osv)).toEqual(repo.names(kept).sort());
+      expect(degraded).toBe(
+        found > kept ? `${repo.eco} dependency entries capped: kept ${kept} of ${found}` : null,
+      );
+    },
+    60_000,
+  );
+
+  it('two scans of the same repository state keep the same entries in the same order', async () => {
+    const files = ENTRY_REPOS.find((r) => r.eco === 'npm')!.files(5200);
+    const first = stubOsv();
+    await scan({ files });
+    const second = stubOsv();
+    await scan({ files });
+
+    expect(first.queries).toHaveLength(5000);
+    expect(second.queries).toEqual(first.queries);
+  }, 60_000);
+
+  it('the transitive packages of a composer.lock count toward the limit', async () => {
+    const osv = stubOsv();
+    const packages = Array.from({ length: 5100 }, (_, i) =>
+      lockEntry(`acme/lock${String(i).padStart(5, '0')}`, '1.0.0'),
+    );
+    const { degraded } = await scan({
+      files: {
+        'composer.json': composer({ 'acme/lock00000': '^1.0', 'acme/lock00001': '^1.0' }),
+        'composer.lock': JSON.stringify({ packages, 'packages-dev': [] }),
+      },
+    });
+
+    expect(osv.queries).toHaveLength(5000);
+    expect(degraded).toBe('php dependency entries capped: kept 5000 of 5100');
+  }, 60_000);
+
+  it('every version a lockfile records for one name counts toward the limit', async () => {
+    const osv = stubOsv();
+    // `*` has no range to compare, so every copy the lockfile holds is queried.
+    const copies = Object.fromEntries(
+      Array.from({ length: 5100 }, (_, i) => [`node_modules/h${i}/node_modules/dup`, `1.${i}.0`]),
+    );
+    const { degraded } = await scan({
+      files: {
+        'package.json': JSON.stringify({ name: 'app', dependencies: { dup: '*' } }),
+        'package-lock.json': v3(copies),
+      },
+    });
+
+    expect(osv.queries).toHaveLength(5000);
+    expect(new Set(osv.queries.map((q) => q.name))).toEqual(new Set(['dup']));
+    expect(degraded).toBe('npm dependency entries capped: kept 5000 of 5100');
+  }, 60_000);
+
+  it('the narrow override sees the full list: dropped floors stay dropped and its additions are cut like any entry', async () => {
+    const osv = stubOsv();
+    const names = Array.from({ length: 3000 }, (_, i) => `dep-${String(i).padStart(5, '0')}`);
+    const project = (version: string) => ({
+      manifest: JSON.stringify({ name: 'p', dependencies: Object.fromEntries(names.map((n) => [n, '^1.0.0'])) }),
+      lock: v3(Object.fromEntries(names.map((n) => [`node_modules/${n}`, version]))),
+    });
+    const a = project('1.5.0');
+    const b = project('1.6.0');
+    const { degraded } = await scan({
+      files: {
+        'a/package.json': a.manifest,
+        'a/package-lock.json': a.lock,
+        'b/package.json': b.manifest,
+        'b/package-lock.json': b.lock,
+      },
+    });
+
+    // 3000 names x two installed versions = 6000 additions; the 1.0.0 floors are
+    // proven not installed anywhere (from the uncut data) and never come back.
+    expect(degraded).toBe('npm dependency entries capped: kept 5000 of 6000');
+    expect(osv.queries).toHaveLength(5000);
+    expect(new Set(osv.queries.map((q) => q.version))).toEqual(new Set(['1.5.0', '1.6.0']));
+  }, 60_000);
 });

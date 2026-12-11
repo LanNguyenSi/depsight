@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPhpDeps } from '@/lib/manifests/php';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { DependencyInfo, DependencyStatus } from './age-checker';
 import {
   fetchRegistryBody,
@@ -86,7 +87,10 @@ export async function scanPhpDeps(
   const octokit = createGitHubClient(accessToken);
   const deps: DependencyInfo[] = [];
 
-  const parsedDeps = await collectPhpDeps(octokit, owner, repo, manifestPaths);
+  const parsedDeps = capDependencyEntries(
+    await collectPhpDeps(octokit, owner, repo, manifestPaths),
+    'php',
+  );
   if (parsedDeps.length === 0) return [];
 
   const BATCH_SIZE = 10;

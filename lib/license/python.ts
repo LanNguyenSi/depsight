@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPythonDeps } from '@/lib/manifests/python';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { LicenseEntry } from './detector';
 import { COPYLEFT_LICENSES, classifyLicense, type LicenseClassification } from './classifier';
 import {
@@ -104,7 +105,10 @@ export async function scanPythonLicenses(
   const octokit = createGitHubClient(accessToken);
   const licenses: LicenseEntry[] = [];
 
-  const parsedDeps = await collectPythonDeps(octokit, owner, repo, manifestPaths);
+  const parsedDeps = capDependencyEntries(
+    await collectPythonDeps(octokit, owner, repo, manifestPaths),
+    'python',
+  );
   if (parsedDeps.length === 0) return [];
 
   // PyPI-Registry-Abfragen in Batches

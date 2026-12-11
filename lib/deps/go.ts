@@ -1,6 +1,7 @@
 import type { DependencyInfo } from './age-checker';
 import { createGitHubClient } from '@/lib/github';
 import { collectGoDeps } from '@/lib/manifests/go';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import { fetchRegistryBody, GO_PROXY_MAX_BYTES, REGISTRY_TIMEOUT_MS } from './registry-fetch';
 
 interface GoProxyVersionInfo {
@@ -99,7 +100,7 @@ export async function scanGoDeps(
 
   // 1. Read every discovered go.mod (root + workspace modules) and union their
   //    required modules, dropping repo-local modules.
-  const modules = await collectGoDeps(octokit, owner, repo, manifestPaths);
+  const modules = capDependencyEntries(await collectGoDeps(octokit, owner, repo, manifestPaths), 'go');
   if (modules.length === 0) return [];
 
   // 2. Query Go proxy for each module in batches

@@ -2,6 +2,7 @@ import semver from 'semver';
 import { createGitHubClient } from '@/lib/github';
 import { collectNpmReportVersions, type NpmReportVersion } from '@/lib/cve/osv';
 import { noteDegraded } from '@/lib/scan/degraded';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import { readBodyCapped } from '@/lib/pr/webhook-security';
 import { getEcosystemLabel, type Ecosystem } from '@/lib/ecosystem';
 import {
@@ -169,7 +170,9 @@ export async function analyzeDepAge(
   if (manifests.length === 0) return buildResult([]);
 
   // Combine prod + dev deps across all manifests, dropping workspace-internal refs.
-  const allDeps = unionNpmDeps(manifests);
+  // The cut keeps the lookups below (lockfile and narrow proofs read the full
+  // manifests) and only trims the registry fan-out and the stored rows.
+  const allDeps = capDependencyEntries(unionNpmDeps(manifests), 'npm');
 
   // Per name, today's floor strip or the version each declaring project's own
   // lockfile proves (see `resolveNpmReportVersions`).
