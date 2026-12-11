@@ -904,7 +904,7 @@ describe('npm resolution: the work of reading declared ranges', () => {
       name: 'a dependency field left out for being an array keeps the manifest unread: the floor is kept and nothing is added from it',
       a: { extra: { optionalDependencies: { opt: '^1.0.0' }, peerDependencies: ['^1.0.0'] }, lock: { 'node_modules/opt': '1.4.0' } },
       floorKept: true,
-      degraded: 'npm dependency maps: a value that is no object, left out',
+      degraded: null,
       queried: [],
       notQueried: 'opt@1.4.0',
     },
@@ -1145,6 +1145,12 @@ describe('npm resolution: the length limits of names, versions, object keys and 
     {
       kind: 'dependencies that are null are read as absent',
       files: { 'package.json': app({ dependencies: null, devDependencies: dep.dependencies }) },
+      note: null,
+      queried: ['dep@1.0.0'],
+    },
+    {
+      kind: 'dependencies that are an empty array lose nothing: not degraded',
+      files: { 'package.json': app({ dependencies: [], devDependencies: dep.dependencies }) },
       note: null,
       queried: ['dep@1.0.0'],
     },
