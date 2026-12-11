@@ -24,6 +24,21 @@ vi.mock('@/lib/manifests/php', async (importOriginal) => {
   };
 });
 
+// Counts how often the OSV channel reads the recorded versions of a name; the
+// real function runs.
+const versionReads = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('@/lib/manifest-discovery', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/manifest-discovery')>();
+  return {
+    ...actual,
+    lockfileVersionsOf: (...args: Parameters<typeof actual.lockfileVersionsOf>) => {
+      versionReads.calls += 1;
+      return actual.lockfileVersionsOf(...args);
+    },
+  };
+});
+
+import semver from 'semver';
 import { fetchOsvAdvisories, osvScanTargets } from '@/lib/cve/osv';
 import type { EcosystemInfo } from '@/lib/ecosystem';
 import { detectEcosystem } from '@/lib/manifest-discovery';
@@ -157,6 +172,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   phpCollect.fail = false;
   phpCollect.observedLocks = [];
+  versionReads.calls = 0;
 });
 
 describe('OSV channel covers every supported ecosystem of a repo', () => {
@@ -583,5 +599,98 @@ describe('dependency entry limit (5000 per ecosystem)', () => {
     expect(degraded).toBe('npm dependency entries capped: kept 5000 of 6000');
     expect(osv.queries).toHaveLength(5000);
     expect(new Set(osv.queries.map((q) => q.version))).toEqual(new Set(['1.5.0', '1.6.0']));
+  }, 60_000);
+});
+
+describe('dependency entry limit: the ecosystem of the cut is named by the list that was cut', () => {
+  it('a small npm root beside a nested python manifest over the limit names python, not the primary ecosystem', async () => {
+    const osv = stubOsv();
+    const python = ENTRY_REPOS.find((r) => r.eco === 'python')!;
+    const { degraded } = await scan({
+      files: {
+        'package.json': pkg({ lodash: '4.17.20' }),
+        'svc/requirements.txt': python.files(5001)['requirements.txt'],
+      },
+    });
+
+    expect(degraded).toBe('python dependency entries capped: kept 5000 of 5001');
+    expect(osv.queries.filter((q) => q.ecosystem === 'npm').map((q) => q.name)).toEqual(['lodash']);
+    expect(osv.queries.filter((q) => q.ecosystem === 'PyPI')).toHaveLength(5000);
+  }, 60_000);
+});
+
+describe('npm resolution: declarations of one name against the lockfile copies of that name', () => {
+  // Aliases of one package (`aN: npm:dup@<spec>`) against a lockfile listing
+  // many copies of `dup` is declarations times copies, two sizes the repository
+  // controls. Work is counted at the `semver.satisfies` calls the range checks
+  // make and at the reads of a name's recorded versions, never by time.
+  const COPIES = 2000;
+  // Every copy is 1.<j>.0 except the last, 1.1999.100000: the only one the
+  // ranges below (`>=1.1999.<k>`) accept, so each check walks the whole list.
+  const copiesLock = () =>
+    v3({
+      ...Object.fromEntries(
+        Array.from({ length: COPIES - 1 }, (_, j) => [`node_modules/h${j}/node_modules/dup`, `1.${j}.0`]),
+      ),
+      [`node_modules/h${COPIES}/node_modules/dup`]: '1.1999.100000',
+    });
+  const aliases = (specs: string[]) =>
+    JSON.stringify({
+      name: 'app',
+      dependencies: Object.fromEntries(specs.map((spec, i) => [`a${i}`, `npm:dup@${spec}`])),
+    });
+  const dupQueries = (osv: ReturnType<typeof stubOsv>) => new Set(osv.queries.map((q) => `${q.name}@${q.version}`));
+
+  async function scanCounting(specs: string[]) {
+    const osv = stubOsv();
+    // A plain counter: a spy would record millions of argument lists.
+    const target = semver as unknown as { satisfies: (...args: unknown[]) => boolean };
+    const real = target.satisfies;
+    let checks = 0;
+    target.satisfies = (...args) => {
+      checks += 1;
+      return real(...args);
+    };
+    try {
+      const result = await scan({ files: { 'package.json': aliases(specs), 'package-lock.json': copiesLock() } });
+      return { osv, result, checks };
+    } finally {
+      target.satisfies = real;
+    }
+  }
+
+  it('one range declared by 3000 aliases is checked once, against each copy at most once', async () => {
+    const { osv, result, checks } = await scanCounting(Array.from({ length: 3000 }, () => '>=1.1999.1'));
+
+    // Per declaration the work was 3000 copies: 9 million checks.
+    expect(checks).toBeLessThan(20_000);
+    expect(result.degraded).toBeNull();
+    // The last copy satisfies the range: the floor 1.1999.1 is queried only through the unioned chain, every copy is queried.
+    expect(dupQueries(osv).size).toBe(COPIES + 1);
+    expect(versionReads.calls).toBeLessThanOrEqual(3);
+  }, 60_000);
+
+  it('below the budget a satisfied range adds no floor of its own', async () => {
+    const { osv, result } = await scanCounting(Array.from({ length: 50 }, (_, i) => `>=1.1999.${i + 1}`));
+
+    expect(result.degraded).toBeNull();
+    const queried = dupQueries(osv);
+    expect(queried.has('dup@1.1999.1')).toBe(true); // the unioned chain's floor
+    expect(queried.has('dup@1.1999.50')).toBe(false);
+    expect(versionReads.calls).toBeLessThanOrEqual(3);
+  }, 60_000);
+
+  it('past the budget the checks stop, the scan is degraded once, and unchecked ranges count as not satisfied (their floors are queried)', async () => {
+    const { osv, result, checks } = await scanCounting(Array.from({ length: 300 }, (_, i) => `>=1.1999.${i + 1}`));
+
+    // 300 distinct ranges x 2000 copies would be 600 thousand checks; the budget is 250 thousand.
+    expect(checks).toBeLessThanOrEqual(250_000 + 20_000);
+    expect(result.degraded).toBe('npm range checks: step budget used up, remaining ranges counted as not satisfied');
+    const queried = dupQueries(osv);
+    // The last range is past the budget: satisfied in truth, counted as not, so its floor is queried.
+    expect(queried.has('dup@1.1999.300')).toBe(true);
+    // Every copy is still queried.
+    expect(queried.has('dup@1.1999.100000')).toBe(true);
+    expect(versionReads.calls).toBeLessThanOrEqual(3);
   }, 60_000);
 });

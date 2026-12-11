@@ -21,6 +21,8 @@ const { store, gh } = vi.hoisted(() => {
     nextScanId: 1,
     /** Rows handed to createMany per table, summed over the run. */
     rows: { advisory: 0, licenseResult: 0, dependency: 0 },
+    /** Package names of the license and dependency rows, in the order handed over. */
+    names: { licenseResult: [] as string[], dependency: [] as string[] },
   };
   const gh = {
     getTree: vi.fn(),
@@ -58,8 +60,20 @@ vi.mock('@/lib/prisma', () => {
     repo: repoApi,
     scan: scanApi,
     advisory: { createMany: vi.fn(async ({ data }: { data: unknown[] }) => ((store.rows.advisory += data.length), {})) },
-    licenseResult: { createMany: vi.fn(async ({ data }: { data: unknown[] }) => ((store.rows.licenseResult += data.length), {})) },
-    dependency: { createMany: vi.fn(async ({ data }: { data: unknown[] }) => ((store.rows.dependency += data.length), {})) },
+    licenseResult: {
+      createMany: vi.fn(async ({ data }: { data: Array<{ packageName: string }> }) => {
+        store.rows.licenseResult += data.length;
+        store.names.licenseResult.push(...data.map((row) => row.packageName));
+        return {};
+      }),
+    },
+    dependency: {
+      createMany: vi.fn(async ({ data }: { data: Array<{ name: string }> }) => {
+        store.rows.dependency += data.length;
+        store.names.dependency.push(...data.map((row) => row.name));
+        return {};
+      }),
+    },
   };
   return {
     prisma: {
@@ -220,6 +234,7 @@ beforeEach(() => {
   store.scans = [];
   store.nextScanId = 1;
   store.rows = { advisory: 0, licenseResult: 0, dependency: 0 };
+  store.names = { licenseResult: [], dependency: [] };
   for (const fn of Object.values(gh)) fn.mockReset();
   setGitHub({});
   setFetch();
@@ -641,6 +656,9 @@ describe('dependency entry limit', () => {
       if (scanner === 'cve') expect(fetched.osvQueries()).toBe(5000);
       else {
         expect(rowsOf(scanner)).toBe(5000);
+        // The kept rows are the first 5000 entries of the manifest, not any 5000.
+        const stored = scanner === 'license' ? store.names.licenseResult : store.names.dependency;
+        expect([...stored].sort()).toEqual(repo.names(5000).sort());
         // Go module licenses are not looked up anywhere; every other entry is one registry request.
         expect(fetched.registryUrls).toHaveLength(scanner === 'license' && repo.eco === 'go' ? 0 : 5000);
       }

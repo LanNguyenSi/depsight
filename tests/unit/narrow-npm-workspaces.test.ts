@@ -2176,3 +2176,44 @@ describe('workspace: a folder the root lockfile still links but the patterns do 
     expect(r.additions).toEqual([]);
   });
 });
+
+describe('dropSafe: the declarers of a name are proven once, however many versions of it are asked about', () => {
+  // Standalone projects each declaring `dup` with a lockfile of their own, and
+  // one question per recorded version of `dup`: declarers times versions, two
+  // sizes the repository controls. Work is counted at `semver.satisfies`, the
+  // check each declarer's proof makes.
+  const PROJECTS = 40;
+  const VERSIONS = 500;
+  const standalone = () => {
+    const files: Files = {};
+    const lockFiles: Files = {};
+    for (let i = 0; i < PROJECTS; i++) {
+      files[`p${i}/package.json`] = pkg({ name: `p${i}`, version: '1.0.0', dependencies: { dup: '^1.0.0' } });
+      lockFiles[`p${i}/package-lock.json`] = lockOf({ '': { name: `p${i}` }, 'node_modules/dup': { version: '1.0.0' } });
+    }
+    return resolveNarrowNpm(inputs(files, lockFiles));
+  };
+
+  it.each(['dropSafe', 'dropSafeForReport'] as const)('%s answers one question per recorded version with a bounded number of range checks', (reading) => {
+    const resolved = standalone();
+    const target = semver as unknown as { satisfies: (...args: unknown[]) => boolean };
+    const real = target.satisfies;
+    let checks = 0;
+    target.satisfies = (...args) => {
+      checks += 1;
+      return real(...args);
+    };
+    let provable = 0;
+    try {
+      // 1.0.0 is installed by every project; every other version is installed nowhere.
+      for (let j = 0; j < VERSIONS; j++) if (resolved[reading]('dup', `1.${j + 1}.0`)) provable++;
+      expect(resolved[reading]('dup', '1.0.0')).toBe(false);
+    } finally {
+      target.satisfies = real;
+    }
+    expect(provable).toBe(VERSIONS);
+    // One proof per declarer, plus the lock checks of the first question: a few
+    // hundred. Per question it would be 500 x 40 = 20000.
+    expect(checks).toBeLessThan(500);
+  });
+});

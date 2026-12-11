@@ -329,7 +329,7 @@ describe('freshness helpers', () => {
       const data = scanDegradedData(scanner, 'GitHub file read: HTTP 401: Bad credentials');
       expect(Object.keys(data)).toEqual([field]);
       expect((data as Record<string, string>)[field]).toBe(
-        'Source unreadable, result may be incomplete: GitHub file read: HTTP 401: Bad credentials',
+        'Result may be incomplete: GitHub file read: HTTP 401: Bad credentials',
       );
     }
   });

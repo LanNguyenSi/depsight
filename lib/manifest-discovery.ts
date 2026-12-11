@@ -2973,11 +2973,28 @@ function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
   };
 
   // Every manifest declaring the name (in any dependency field) is narrow for it.
+  // The answer depends on the name only, not on the version asked about, so it
+  // is computed once per (name, reading). Without that, a name with many
+  // recorded versions asked once per version re-checked every declarer each
+  // time (declarers times versions). A throw is kept as "not narrow": the one
+  // caller (`dropSafe`) turns a throw into false as well.
+  const declarersAllNarrowMemo = { strict: new Map<string, boolean>(), report: new Map<string, boolean>() };
   const declarersAllNarrow = (name: string, forReport: boolean): boolean => {
-    if (localNames.has(name)) return false;
-    const list = declarers.get(name) ?? [];
-    if (list.length === 0) return false; // nothing declares it: nothing to prove narrow
-    return list.every(({ manifest, decl }) => narrowVersion(manifest, decl, forReport) !== null);
+    const memo = forReport ? declarersAllNarrowMemo.report : declarersAllNarrowMemo.strict;
+    const known = memo.get(name);
+    if (known !== undefined) return known;
+    let all = false;
+    if (!localNames.has(name)) {
+      const list = declarers.get(name) ?? [];
+      // An empty list proves nothing: nothing declares the name, nothing is narrow.
+      try {
+        all = list.length > 0 && list.every(({ manifest, decl }) => narrowVersion(manifest, decl, forReport) !== null);
+      } catch {
+        all = false;
+      }
+    }
+    memo.set(name, all);
+    return all;
   };
 
   // What the fetched lockfiles install, indexed once (lazily, on the first

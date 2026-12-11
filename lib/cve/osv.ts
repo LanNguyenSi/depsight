@@ -35,7 +35,7 @@ import { collectRustDeps } from '@/lib/manifests/rust';
 import { collectPhpDepsResolved } from '@/lib/manifests/php';
 import type { GitHubAdvisory, Severity } from '@/lib/cve/github-advisories';
 import { noteDegraded } from '@/lib/scan/degraded';
-import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { capDependencyEntries, MAX_NPM_RANGE_CHECKS } from '@/lib/scan/entry-cap';
 import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 // ---- Pure helpers ----------------------------------------------------------
@@ -505,7 +505,46 @@ export function repoWideNpmEntries(
   };
   for (const entry of chain) push(entry);
 
+  // Declarations of one name times the versions the lockfiles record for that
+  // name is a product of two sizes the repository controls (aliases of one
+  // package against a lockfile listing many copies). Each name's versions are
+  // read once, a (name, spec) pair is handled once (its pushes are deduped by
+  // `push`, so a repeat adds nothing), a name's observed copies are pushed once,
+  // and the range checks that remain share one budget per call. Past it a range
+  // counts as not satisfied, so its floor is queried: more is reported, never
+  // less. Below the budget the entries are exactly what a check per declaration
+  // would give.
+  const versionsByName = new Map<string, string[]>();
+  const versionsOf = (name: string): string[] => {
+    let versions = versionsByName.get(name);
+    if (versions === undefined) {
+      versions = lockfileVersionsOf(merged, name);
+      versionsByName.set(name, versions);
+    }
+    return versions;
+  };
+  const handledPairs = new Set<string>();
+  const copiesPushed = new Set<string>();
+  let rangeChecks = 0;
+  let budgetNoted = false;
+  const satisfiedByObserved = (versions: string[], versionSpec: string): boolean => {
+    for (const version of versions) {
+      if (rangeChecks >= MAX_NPM_RANGE_CHECKS) {
+        if (!budgetNoted) {
+          budgetNoted = true;
+          noteDegraded('npm range checks', 'step budget used up, remaining ranges counted as not satisfied');
+        }
+        return false;
+      }
+      rangeChecks += 1;
+      if (semver.satisfies(version, versionSpec)) return true;
+    }
+    return false;
+  };
   for (const { name, versionSpec } of npmDeclarations(manifests)) {
+    const pair = `${name}\u0000${versionSpec}`;
+    if (handledPairs.has(pair)) continue;
+    handledPairs.add(pair);
     const range = semver.validRange(versionSpec);
     if (range !== null && range !== '*') {
       // A plain range needs its own floor only when nothing the lockfiles
@@ -516,17 +555,18 @@ export function repoWideNpmEntries(
       // always queried. Observed copies of a name without a single resolution
       // are queried below either way.
       const resolvedVersion = lockfileResolutions.get(name);
-      const observed = resolvedVersion === undefined ? lockfileVersionsOf(merged, name) : [];
       const satisfied =
         resolvedVersion !== undefined
           ? semver.satisfies(resolvedVersion, versionSpec)
-          : observed.some((version) => semver.satisfies(version, versionSpec));
+          : satisfiedByObserved(versionsOf(name), versionSpec);
       if (!satisfied) {
         for (const version of manifestQueryVersions(versionSpec)) push({ name, version });
       }
       if (resolvedVersion !== undefined) continue;
     }
-    for (const version of lockfileVersionsOf(merged, name)) push({ name, version });
+    if (copiesPushed.has(name)) continue;
+    copiesPushed.add(name);
+    for (const version of versionsOf(name)) push({ name, version });
   }
   return out;
 }
