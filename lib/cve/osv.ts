@@ -393,10 +393,15 @@ interface DepEntry {
 export function manifestFloor(versionSpec: string, specs: NpmSpecReader = new NpmSpecReader()): string | null {
   const floor = versionSpec.replace(/^[^0-9]*/, '');
   if (floor === '') return null;
+  // The stripped form starts with a digit, so it is an exact version only when
+  // it starts like one. Asked first: `semver.valid` answers no by raising and
+  // catching an error, which for 640,000 alias declarations was two of the
+  // five seconds a scan of them took.
+  const floorIsExact = /^\d+\.\d+\.\d/.test(floor) && semver.valid(floor) !== null;
   const keepsStrippedForm = /^(?:\^|~|>=|=)?\s*v?\d/.test(versionSpec.trim());
-  if (keepsStrippedForm && semver.valid(floor) !== null) return floor;
+  if (keepsStrippedForm && floorIsExact) return floor;
   if (specs.read(versionSpec).range === null) {
-    return semver.valid(floor) !== null ? floor : null;
+    return floorIsExact ? floor : null;
   }
   return specs.lowest(versionSpec)?.version ?? null;
 }
@@ -646,25 +651,38 @@ async function readNpmInputs(
     resolved: new Map<string, string>(),
     ambiguous: new Map<string, string>(),
   });
-  const [manifests, npmLockfileResolutions, yarnLockfileResolutions] = await Promise.all([
-    prefetched
-      ? Promise.resolve(prefetched.manifests)
-      : fetchNpmManifests(octokit, owner, repo, paths, manifestFiles),
-    // Best-effort: a lockfile-resolution failure must only ever degrade to
-    // the manifest floor (per-dep fallback below), never reject and abort the
-    // whole npm scan, which would return zero advisories and hide every
-    // vuln for the repo.
-    fetchNpmLockfileResolutions(octokit, owner, repo, paths, observedLockfilePaths?.npm ?? null, lockfileFiles)
-      .catch((err) => {
-        noteDegraded('npm lockfile resolution', err);
-        return emptyLockfileResolutions();
-      }),
-    fetchYarnLockfileResolutions(octokit, owner, repo, paths, observedLockfilePaths?.yarn ?? null)
-      .catch((err) => {
-        noteDegraded('yarn lockfile resolution', err);
-        return emptyLockfileResolutions();
-      }),
-  ]);
+  // One kind of file after the other (the files of a kind are still read in
+  // parallel batches): the manifests, then package-lock.json, then yarn.lock.
+  // Read side by side, which file the content budget of the scan turned away
+  // depended on which request GitHub answered first.
+  const manifests = prefetched
+    ? prefetched.manifests
+    : await fetchNpmManifests(octokit, owner, repo, paths, manifestFiles);
+  // Best-effort: a lockfile-resolution failure must only ever degrade to
+  // the manifest floor (per-dep fallback below), never reject and abort the
+  // whole npm scan, which would return zero advisories and hide every
+  // vuln for the repo.
+  const npmLockfileResolutions = await fetchNpmLockfileResolutions(
+    octokit,
+    owner,
+    repo,
+    paths,
+    observedLockfilePaths?.npm ?? null,
+    lockfileFiles,
+  ).catch((err) => {
+    noteDegraded('npm lockfile resolution', err);
+    return emptyLockfileResolutions();
+  });
+  const yarnLockfileResolutions = await fetchYarnLockfileResolutions(
+    octokit,
+    owner,
+    repo,
+    paths,
+    observedLockfilePaths?.yarn ?? null,
+  ).catch((err) => {
+    noteDegraded('yarn lockfile resolution', err);
+    return emptyLockfileResolutions();
+  });
   return {
     manifests,
     npmLockfileResolutions,
@@ -1024,17 +1042,18 @@ async function collectDeps(
       return collectNpmEntries(octokit, owner, repo, manifestPaths, observedLockfilePaths, observedTreeFacts);
 
     case 'python': {
-      const [pyDeps, lockfileResolutions] = await Promise.all([
-        collectPythonDeps(octokit, owner, repo, manifestPaths),
-        // Best-effort: a lockfile-resolution failure must only ever degrade to
-        // the manifest floor (per-dep fallback below), never reject and abort
-        // the whole python scan, which would return zero advisories and hide
-        // every vuln for the repo.
-        fetchPythonLockfileResolutions(octokit, owner, repo, manifestPaths).catch((err) => {
+      // The manifests first, then the locks: see `readNpmInputs`.
+      const pyDeps = await collectPythonDeps(octokit, owner, repo, manifestPaths);
+      // Best-effort: a lockfile-resolution failure must only ever degrade to
+      // the manifest floor (per-dep fallback below), never reject and abort
+      // the whole python scan, which would return zero advisories and hide
+      // every vuln for the repo.
+      const lockfileResolutions = await fetchPythonLockfileResolutions(octokit, owner, repo, manifestPaths).catch(
+        (err) => {
           noteDegraded('python lockfile resolution', err);
           return new Map<string, string>();
-        }),
-      ]);
+        },
+      );
       return pyDeps
         .map(({ name, version }) => {
           const canonicalName = normalizePythonPackageName(name);

@@ -20,7 +20,7 @@
  * everything after it.
  */
 
-import { createDeclarationBudget } from '@/lib/scan/work-budget';
+import { createDeclarationBudget, textFits } from '@/lib/scan/work-budget';
 
 export interface GradleDependency {
   groupId: string;
@@ -126,6 +126,11 @@ function isLiteralId(id: string): boolean {
   return /^[A-Za-z0-9._-]+$/.test(id) && /[A-Za-z0-9]/.test(id);
 }
 
+/** A dependency with an over-long coordinate or version is left out, and noted. */
+function dependencyFits(groupId: string, artifactId: string, version: string): boolean {
+  return textFits('java', 'name', groupId) && textFits('java', 'name', artifactId) && textFits('java', 'constraint', version);
+}
+
 /** Parse one Gradle build file into dependencies with literal versions, in source order. */
 export function parseGradleDependencies(source: string): GradleDependency[] {
   const text = stripConstraintBlocks(stripComments(source));
@@ -142,6 +147,7 @@ export function parseGradleDependencies(source: string): GradleDependency[] {
     if (parts.length < 3) continue; // no version (for example g:a)
     const [groupId, artifactId, version] = parts;
     if (!isLiteralId(groupId) || !isLiteralId(artifactId) || !isLiteralVersion(version)) continue;
+    if (!dependencyFits(groupId, artifactId, version)) continue;
     found.push({ index: m.index ?? 0, dep: { groupId, artifactId, version } });
   }
 
@@ -151,6 +157,7 @@ export function parseGradleDependencies(source: string): GradleDependency[] {
     const artifactId = m[4];
     const version = m[6];
     if (!isLiteralId(groupId) || !isLiteralId(artifactId) || version === undefined || !isLiteralVersion(version)) continue;
+    if (!dependencyFits(groupId, artifactId, version)) continue;
     found.push({ index: m.index ?? 0, dep: { groupId, artifactId, version } });
   }
 

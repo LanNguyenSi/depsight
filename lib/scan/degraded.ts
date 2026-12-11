@@ -28,6 +28,17 @@ interface Tracker {
   contentBytes: number;
   /** Memoized whole-repository check: at most one probe per tracking scope. */
   repoCheck?: Promise<void>;
+  /** Declarations the parsers of the run have read so far (`grantScanDeclarations`). */
+  declarations?: number;
+  /** Steps of pairwise work the run has left (`scanWorkSteps`). */
+  work?: WorkSteps;
+  /** Paths of the `*.lock` files in the git tree, when the walk saw all of it (`rememberTreeLockPaths`). */
+  treeLockPaths?: ReadonlySet<string>;
+}
+
+/** A count of steps that the code spending them decrements in place. */
+export interface WorkSteps {
+  remaining: number;
 }
 
 const storage = new AsyncLocalStorage<Tracker>();
@@ -83,6 +94,46 @@ export function chargeScanContent(bytes: number, limit: number): boolean {
   if (tracker.contentBytes + bytes > limit) return false;
   tracker.contentBytes += bytes;
   return true;
+}
+
+/**
+ * Take up to `count` declarations into the run's count, which never passes
+ * `limit`: returns how many of them the run still had room for. All of them
+ * outside a tracking scope, which has no run to count for.
+ */
+export function grantScanDeclarations(count: number, limit: number): number {
+  const tracker = storage.getStore();
+  if (!tracker) return count;
+  const taken = tracker.declarations ?? 0;
+  const granted = Math.min(count, limit - taken);
+  tracker.declarations = taken + granted;
+  return granted;
+}
+
+/**
+ * The step counter of the run, created with `initial` steps on the first call.
+ * Outside a tracking scope every call returns a new counter, so a caller there
+ * is still bounded, per call instead of per run.
+ */
+export function scanWorkSteps(initial: number): WorkSteps {
+  const tracker = storage.getStore();
+  if (!tracker) return { remaining: initial };
+  tracker.work ??= { remaining: initial };
+  return tracker.work;
+}
+
+/**
+ * Keep the paths of the lock files a complete git tree walk saw, for readers
+ * that would otherwise probe every directory for one. No-op outside a scope.
+ */
+export function rememberTreeLockPaths(paths: ReadonlySet<string>): void {
+  const tracker = storage.getStore();
+  if (tracker) tracker.treeLockPaths = paths;
+}
+
+/** The paths kept by `rememberTreeLockPaths`, or null when the run has no complete tree walk. */
+export function knownTreeLockPaths(): ReadonlySet<string> | null {
+  return storage.getStore()?.treeLockPaths ?? null;
 }
 
 /**

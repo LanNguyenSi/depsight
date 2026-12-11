@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectJavaDeps } from '@/lib/manifests/java';
+import { readTagSpan } from '@/lib/manifests/xml-tag';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { LicenseEntry } from './detector';
 import {
@@ -41,15 +42,32 @@ export function classifyJavaLicense(license: string): LicenseClassification {
   return classifyLicense(license);
 }
 
+/**
+ * The name of the first license of a pom, as
+ * `/<licenses>([\s\S]*?)<\/licenses>/` and then
+ * `/<license>[\s\S]*?<name>\s*(.*?)\s*<\/name>[\s\S]*?<\/license>/` read it: the
+ * block from the first `<licenses>` to the first `</licenses>` after it; in it,
+ * after the first `<license>`, the first `<name>` whose text holds no line
+ * break, provided a `</license>` follows its closing tag. Searches from left to
+ * right only. The second regex tried every split of the whitespace after a
+ * `<name>` against the rest of the block, and every `<license>` and
+ * `<name>` again: a pom is what somebody published to the registry, and for
+ * one whose `<name>` is followed by 4,000 spaces and no closing tag the regex
+ * took 11 s of CPU time where it was measured (1.1 s for 2,000 spaces).
+ */
 function parseLicenseFromPom(pomXml: string): string {
-  // Match <licenses><license><name>...</name></license></licenses>
-  const licensesBlockMatch = /<licenses>([\s\S]*?)<\/licenses>/.exec(pomXml);
-  if (!licensesBlockMatch) return 'UNKNOWN';
+  const open = pomXml.indexOf('<licenses>');
+  if (open === -1) return 'UNKNOWN';
+  const bodyStart = open + '<licenses>'.length;
+  const close = pomXml.indexOf('</licenses>', bodyStart);
+  if (close === -1) return 'UNKNOWN';
+  const block = pomXml.slice(bodyStart, close);
 
-  const nameMatch = /<license>[\s\S]*?<name>\s*(.*?)\s*<\/name>[\s\S]*?<\/license>/.exec(
-    licensesBlockMatch[1],
-  );
-  return nameMatch ? nameMatch[1] : 'UNKNOWN';
+  const license = block.indexOf('<license>');
+  if (license === -1) return 'UNKNOWN';
+  const name = readTagSpan(block, 'name', license + '<license>'.length);
+  if (name === null || block.indexOf('</license>', name.end) === -1) return 'UNKNOWN';
+  return name.text;
 }
 
 function delay(ms: number): Promise<void> {

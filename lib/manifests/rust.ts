@@ -1,7 +1,15 @@
 import semver from 'semver';
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
-import { noteDegraded } from '@/lib/scan/degraded';
-import { createDeclarationBudget } from '@/lib/scan/work-budget';
+import { knownTreeLockPaths, noteDegraded } from '@/lib/scan/degraded';
+import {
+  MAX_CONSTRAINT_CHARS,
+  createDeclarationBudget,
+  noteWorkSpent,
+  scanWork,
+  spendWork,
+  textFits,
+  type WorkSteps,
+} from '@/lib/scan/work-budget';
 
 export interface CargoDep {
   name: string;
@@ -22,21 +30,54 @@ const CRATES_IO_SOURCES = new Set([
 ]);
 
 /**
+ * Directory levels of a Cargo.toml whose ancestors are searched for a lock and
+ * a workspace root, and Cargo.lock files one scan reads. Every level of every
+ * manifest is one candidate lock path and one workspace lookup, so without the
+ * first limit a path of a thousand levels asks for a thousand locks per
+ * manifest. A real crate sits two or three levels deep and a repository holds
+ * one lock per workspace. A manifest deeper than the first limit, or one whose
+ * own candidates fall past the second, resolves as without a lock (a lock that
+ * was not looked at could be the one that governs it), and the scan is noted as
+ * degraded.
+ */
+export const MAX_CARGO_LOCK_DEPTH = 16;
+export const MAX_CARGO_LOCK_CANDIDATES = 256;
+
+/**
+ * The directories of a manifest path from the repo root ('') down to its own,
+ * or null when it sits deeper than `MAX_CARGO_LOCK_DEPTH`. One search per level;
+ * splitting the path and joining a prefix per level again costs the path once
+ * per level on top.
+ */
+function manifestDirs(manifestPath: string): string[] | null {
+  const dirs = [''];
+  let slash = manifestPath.indexOf('/');
+  while (slash !== -1) {
+    if (dirs.length > MAX_CARGO_LOCK_DEPTH) return null;
+    dirs.push(manifestPath.slice(0, slash));
+    slash = manifestPath.indexOf('/', slash + 1);
+  }
+  return dirs;
+}
+
+const lockIn = (dir: string): string => (dir === '' ? 'Cargo.lock' : `${dir}/Cargo.lock`);
+
+/**
  * Candidate Cargo.lock paths for a set of Cargo.toml paths: the repo root plus
  * every ancestor directory and the directory of each manifest. Cargo keeps one
  * lockfile at the workspace root, so a member crate's Cargo.toml in a
  * subdirectory resolves against the root (or an enclosing workspace) lock.
- * Probed paths may not exist; the fetch skips the missing ones.
+ * Probed paths may not exist; the fetch skips the missing ones. A manifest
+ * deeper than `MAX_CARGO_LOCK_DEPTH` adds none.
  *
  * Pure function, exported for testing.
  */
 export function discoverCargoLockPaths(manifestPaths: string[]): string[] {
   const lockPaths = new Set<string>(['Cargo.lock']);
   for (const p of manifestPaths) {
-    const parts = p.split('/').slice(0, -1);
-    for (let i = 1; i <= parts.length; i++) {
-      lockPaths.add(`${parts.slice(0, i).join('/')}/Cargo.lock`);
-    }
+    const dirs = manifestDirs(p);
+    if (dirs === null) continue;
+    for (let i = 1; i < dirs.length; i++) lockPaths.add(lockIn(dirs[i]));
   }
   return [...lockPaths];
 }
@@ -60,7 +101,16 @@ export function parseCargoLock(content: string): CargoDep[] {
   const budget = createDeclarationBudget('rust');
 
   const flush = () => {
-    if (inPackage && name && version && source && CRATES_IO_SOURCES.has(source)) {
+    if (
+      inPackage &&
+      name &&
+      version &&
+      source &&
+      CRATES_IO_SOURCES.has(source) &&
+      // An over-long name or version is not locked at all: nothing can ask for it.
+      textFits('rust', 'name', name) &&
+      textFits('rust', 'version', version)
+    ) {
       deps.push({ name, version });
     }
     name = version = source = null;
@@ -91,22 +141,41 @@ export function parseCargoLock(content: string): CargoDep[] {
 }
 
 /**
- * Longest version requirement `collectRustDeps` resolves against a lock, and
- * the characters of requirements it resolves in all (per call, that is per
- * scanner run and ecosystem). A real requirement is a few comparators of a dozen
- * characters (`>=1.2, <2`). `semver` parses one at 2.5 microseconds per
- * character on a long comma-joined chain (1 MB of `1.0,` took 2.5 seconds), and
- * the check against each locked version of the crate repeats once per
- * comparator, so one requirement of 100,000 comparators against 9,000 locked
- * versions is minutes. With the limits a requirement has at most about 200
- * distinct comparators, and the worst shape tried (270 crates with such a
- * requirement, each locked in 500 versions, over 15 manifests) took 1.3 seconds
- * of CPU in one scanner run. A requirement past either limit is
- * not resolved: the crate keeps the requirement text as its version, as for a
- * requirement no locked version satisfies, and the scan is noted as degraded.
+ * What `collectRustDeps` resolves against a lock (per call, that is per scanner
+ * run and ecosystem): the characters of the requirements in all, and the
+ * comparators of one. A real requirement is a few comparators of a dozen
+ * characters (`>=1.2, <2`). No requirement is longer than
+ * `MAX_CARGO_REQUIREMENT_CHARS`: the parsers leave a longer one out. `semver`
+ * parses a requirement once, in time that grows with its length, which the
+ * total bounds. Each test of it against a locked version of the crate repeats
+ * once per comparator; that product is what the step budget of the run counts
+ * (`MAX_SCAN_WORK_STEPS`), and the comparator limit keeps one requirement from
+ * taking the budget of all others. A requirement past a limit is not resolved:
+ * the crate keeps the requirement text as its version, as for a requirement no
+ * locked version satisfies, and the scan is noted as degraded.
  */
-export const MAX_CARGO_REQUIREMENT_CHARS = 1024;
+export const MAX_CARGO_REQUIREMENT_CHARS = MAX_CONSTRAINT_CHARS;
 export const MAX_CARGO_REQUIREMENTS_TOTAL_CHARS = 300_000;
+export const MAX_CARGO_REQUIREMENT_COMPARATORS = 32;
+
+/** A version a Cargo.lock holds for a crate, parsed once when the lock is read. */
+interface LockedVersion {
+  text: string;
+  parsed: semver.SemVer | null;
+}
+
+/** The versions one Cargo.lock holds for one crate, in file order, each once. */
+interface LockedCrate {
+  versions: LockedVersion[];
+  seen: Set<string>;
+  /** Steps one comparator costs against all of them: one per version, prerelease and build identifier. */
+  weight: number;
+}
+
+const readLockedVersion = (text: string): LockedVersion => ({ text, parsed: semver.parse(text) });
+
+const weightOf = ({ parsed }: LockedVersion): number =>
+  parsed === null ? 1 : 1 + parsed.prerelease.length + parsed.build.length;
 
 /** A plain numeric requirement such as `1`, `1.2`, `1.2.3` or `1.2.3-rc.1`. */
 const PLAIN_VERSION = /^\d+(\.\d+){0,2}(-[\w.]+)?(\+[\w.]+)?$/;
@@ -125,17 +194,69 @@ const PLAIN_VERSION = /^\d+(\.\d+){0,2}(-[\w.]+)?(\+[\w.]+)?$/;
  */
 export function pickLockedVersion(requirement: string, locked: string[]): string | null {
   if (locked.length === 0) return null;
+  return highestLocked(requirementRange(requirement), locked.map(readLockedVersion));
+}
+
+/** The range `semver` reads from a Cargo requirement, or null when it reads none. */
+function requirementRange(requirement: string): semver.Range | null {
   const cargoReq = requirement
     .split(',')
     .map((c) => c.trim())
     .filter(Boolean)
     .map((c) => (PLAIN_VERSION.test(c) ? `^${c}` : c))
     .join(' ');
-  const range = cargoReq && cargoReq !== '*' ? semver.validRange(cargoReq) : '*';
-  if (range === null) {
-    return semver.rsort(locked.filter((v) => semver.valid(v) !== null))[0] ?? null;
+  try {
+    return new semver.Range(cargoReq && cargoReq !== '*' ? cargoReq : '*');
+  } catch {
+    return null;
   }
-  return semver.maxSatisfying(locked, range);
+}
+
+/**
+ * The highest version of `locked` that `range` admits, or with no range the
+ * highest valid one: what `semver.maxSatisfying` and `semver.rsort` answer, in
+ * one pass over versions that are already parsed. Both of those parse every
+ * version again for each comparison they make, and sorting makes many. Among
+ * equal versions the first in the lock wins, as there.
+ */
+function highestLocked(range: semver.Range | null, locked: LockedVersion[]): string | null {
+  let best: LockedVersion | null = null;
+  let bestParsed: semver.SemVer | null = null;
+  for (const candidate of locked) {
+    const { parsed } = candidate;
+    if (parsed === null) continue;
+    const higher =
+      bestParsed === null ||
+      (range === null
+        ? (parsed.compare(bestParsed) || parsed.compareBuild(bestParsed)) === 1
+        : bestParsed.compare(parsed) === -1);
+    if (higher && (range === null || range.test(parsed))) {
+      best = candidate;
+      bestParsed = parsed;
+    }
+  }
+  return best === null ? null : best.text;
+}
+
+/**
+ * Resolve one requirement against the versions a lock holds for its crate, or
+ * null when it stays unresolved: no locked version satisfies it, it has more
+ * comparators than `MAX_CARGO_REQUIREMENT_COMPARATORS`, or the run has no steps
+ * left for the whole of it (each comparator against each version, and the
+ * search for the highest).
+ */
+function resolveAgainstLock(requirement: string, crate: LockedCrate, work: WorkSteps): string | null {
+  const range = requirementRange(requirement);
+  const comparators = range === null ? 0 : range.set.reduce((count, alternative) => count + alternative.length, 0);
+  if (comparators > MAX_CARGO_REQUIREMENT_COMPARATORS) {
+    noteDegraded(
+      'rust requirements over the limit',
+      `a requirement of more than ${MAX_CARGO_REQUIREMENT_COMPARATORS} comparators was not resolved against Cargo.lock`,
+    );
+    return null;
+  }
+  if (!spendWork(work, (comparators + 1) * crate.weight, 'rust')) return null;
+  return highestLocked(range, crate.versions);
 }
 
 export interface CargoWorkspace {
@@ -182,6 +303,9 @@ export function parseCargoWorkspace(content: string, manifestPath?: string): Car
 
   for (const rawLine of content.split('\n')) {
     const line = withoutComment(rawLine).trim();
+    // An empty line, or one of a comment only, changes nothing in or outside a
+    // list. Passed over first: a file can be a million of them.
+    if (line === '') continue;
     if (!key && line.startsWith('[')) {
       inWorkspace = line === '[workspace]';
       if (inWorkspace) found = true;
@@ -197,7 +321,9 @@ export function parseCargoWorkspace(content: string, manifestPath?: string): Car
     }
     const closed = rest.includes(']');
     const body = closed ? rest.slice(0, rest.indexOf(']')) : rest;
-    for (const m of body.matchAll(/"([^"]*)"|'([^']*)'/g)) ws[key].push(m[1] ?? m[2]);
+    if (body.includes('"') || body.includes("'")) {
+      for (const m of body.matchAll(/"([^"]*)"|'([^']*)'/g)) ws[key].push(m[1] ?? m[2]);
+    }
     if (closed) key = null;
   }
   if (!found) return null;
@@ -220,6 +346,7 @@ export function parseCargoWorkspace(content: string, manifestPath?: string): Car
  * run of them when a terminator ends the line.
  */
 function withoutComment(line: string): string {
+  if (!line.includes('#')) return line;
   const lastTerminator = Math.max(
     line.lastIndexOf('\n'),
     line.lastIndexOf('\r'),
@@ -258,19 +385,6 @@ function overWorkspaceCap(ws: CargoWorkspace): string | null {
  */
 export const cargoMemberGlobCompiles = { count: 0 };
 
-/**
- * Characters compared by member-glob matching for one workspace over a scan: one
- * step per character of a directory name compared against a pattern. A real
- * workspace lists a few short patterns and tests them against the directories of
- * its manifests, which is a few thousand steps. The budget is what a hostile
- * workspace gets: patterns of 1024 characters tested against long directory
- * names cost up to a million steps each, and 1000 patterns of them against 100
- * manifests would be 10^11 steps. Past it a glob counts as not matching (the
- * manifest then resolves against its nearest lock, as for a workspace over its
- * pattern caps) and the scan is noted as degraded.
- */
-export const MAX_CARGO_GLOB_STEPS = 1_000_000;
-
 /** `pattern` without a leading `./` and without trailing `/`. */
 function normalizeGlob(pattern: string): string {
   const start = pattern.startsWith('./') ? 2 : 0;
@@ -288,15 +402,17 @@ function normalizeGlob(pattern: string): string {
  * character. Linear in the sum of the lengths for ordinary patterns and at most
  * their product, where a regex of the same pattern backtracks without bound
  * (a few `*` between literals take exponential time). Each loop turn is one
- * step of `budget`; false once it is spent.
+ * step of `work`, the step budget of the scanner run; false once it is spent.
+ * `pattern` holds no two `*` in a row (`compileWorkspace` joins a run of them,
+ * which matches what one does), so at most one is left when the text ends.
  */
-function matchGlobSegment(pattern: string, text: string, budget: { steps: number }): boolean {
+function matchGlobSegment(pattern: string, text: string, work: WorkSteps): boolean {
   let p = 0;
   let t = 0;
   let star = -1;
   let mark = 0;
   while (t < text.length) {
-    if (--budget.steps < 0) return false;
+    if (--work.remaining < 0) return false;
     if (p < pattern.length && pattern[p] === '*') {
       star = p++;
       mark = t;
@@ -310,7 +426,7 @@ function matchGlobSegment(pattern: string, text: string, budget: { steps: number
       return false;
     }
   }
-  while (p < pattern.length && pattern[p] === '*') p++;
+  if (p < pattern.length && pattern[p] === '*') p++;
   return p === pattern.length;
 }
 
@@ -321,11 +437,8 @@ interface CompiledWorkspace {
   globs: string[][];
   /** Normalized `members` that name a directory exactly (no `*`, `?` or `[`). */
   exact: Set<string>;
-  /** Normalized `exclude` entries, each with the prefix they claim (`entry/`). */
-  excludes: Array<{ dir: string; prefix: string }>;
-  /** Glob matching work left (`MAX_CARGO_GLOB_STEPS`). */
-  budget: { steps: number };
-  noted: boolean;
+  /** Normalized `exclude` entries: each claims its directory and everything below. */
+  excludes: Set<string>;
 }
 
 // The compiled `members` and `exclude` of a workspace, built at most once per
@@ -341,17 +454,12 @@ function compileWorkspace(ws: CargoWorkspace): CompiledWorkspace {
       literals: new Set(),
       globs: [],
       exact: new Set(),
-      excludes: ws.exclude.map((e) => {
-        const dir = normalizeGlob(e);
-        return { dir, prefix: `${dir}/` };
-      }),
-      budget: { steps: MAX_CARGO_GLOB_STEPS },
-      noted: false,
+      excludes: new Set(ws.exclude.map(normalizeGlob)),
     };
     for (const pattern of ws.members) {
       const normalized = normalizeGlob(pattern);
       cargoMemberGlobCompiles.count++;
-      if (/[*?]/.test(normalized)) compiled.globs.push(normalized.split('/'));
+      if (/[*?]/.test(normalized)) compiled.globs.push(normalized.replace(/\*+/g, '*').split('/'));
       else compiled.literals.add(normalized);
       if (!/[*?[]/.test(pattern)) compiled.exact.add(normalized);
     }
@@ -360,19 +468,44 @@ function compileWorkspace(ws: CargoWorkspace): CompiledWorkspace {
   return compiled;
 }
 
-function matchesAnyMember(compiled: CompiledWorkspace, memberDir: string): boolean {
+/**
+ * Does a `members` entry match `memberDir`? Null when the step budget of the
+ * run ended before every pattern was tried: the directory may be a member or
+ * not, so the caller must not assign it a lock either way. One step per pattern
+ * tried and per character compared.
+ */
+function matchesAnyMember(compiled: CompiledWorkspace, memberDir: string, work: WorkSteps): boolean | null {
   if (compiled.literals.has(memberDir)) return true;
   if (compiled.globs.length === 0) return false;
   const segments = memberDir.split('/');
   for (const glob of compiled.globs) {
+    if (--work.remaining < 0) break;
     if (glob.length !== segments.length) continue;
-    if (glob.every((segment, i) => matchGlobSegment(segment, segments[i], compiled.budget))) return true;
+    if (glob.every((segment, i) => matchGlobSegment(segment, segments[i], work))) return true;
   }
-  if (compiled.budget.steps <= 0 && !compiled.noted) {
-    compiled.noted = true;
-    noteDegraded('rust workspace members', `glob matching over its budget of ${MAX_CARGO_GLOB_STEPS} steps, rest not matched`);
+  if (work.remaining >= 0) return false;
+  noteWorkSpent('rust');
+  return null;
+}
+
+/** Is `memberDir`, or a directory above it, an `exclude` entry? One lookup per level. */
+function isExcluded(excludes: Set<string>, memberDir: string): boolean {
+  if (excludes.size === 0) return false;
+  if (excludes.has(memberDir)) return true;
+  let slash = memberDir.indexOf('/');
+  while (slash !== -1) {
+    if (excludes.has(memberDir.slice(0, slash))) return true;
+    slash = memberDir.indexOf('/', slash + 1);
   }
   return false;
+}
+
+function workspaceMembership(ws: CargoWorkspace, memberDir: string, work: WorkSteps): boolean | null {
+  const compiled = compileWorkspace(ws);
+  const matched = matchesAnyMember(compiled, memberDir, work);
+  if (matched !== true) return matched;
+  if (compiled.exact.has(memberDir)) return true;
+  return !isExcluded(compiled.excludes, memberDir);
 }
 
 /**
@@ -388,7 +521,9 @@ function matchesAnyMember(compiled: CompiledWorkspace, memberDir: string): boole
  * workspace object and reused across calls, so a workspace read from
  * `parseCargoWorkspace` compiles at most `MAX_CARGO_WORKSPACE_PATTERNS` patterns
  * in total no matter how many manifests resolve against it, and the glob
- * matching work is bounded by `MAX_CARGO_GLOB_STEPS`. `parseCargoWorkspace`
+ * matching work is counted against the step budget of the scanner run
+ * (`MAX_SCAN_WORK_STEPS`; a directory the budget ended on counts as no member
+ * here, and as undecided in `nearestCargoLock`). `parseCargoWorkspace`
  * enforces those caps and the `MAX_CARGO_WORKSPACE_PATTERN_CHARS` per-pattern
  * length, dropping an over-cap `[workspace]` (with a warning) so
  * `nearestCargoLock` never sees one and falls back to the nearest-lock walk.
@@ -399,10 +534,7 @@ function matchesAnyMember(compiled: CompiledWorkspace, memberDir: string): boole
  * entry naming a parent directory overriding `exclude` (Cargo allows that).
  */
 export function isWorkspaceMember(ws: CargoWorkspace, memberDir: string): boolean {
-  const compiled = compileWorkspace(ws);
-  if (!matchesAnyMember(compiled, memberDir)) return false;
-  if (compiled.exact.has(memberDir)) return true;
-  return !compiled.excludes.some((e) => memberDir === e.dir || memberDir.startsWith(e.prefix));
+  return workspaceMembership(ws, memberDir, scanWork()) === true;
 }
 
 /**
@@ -416,25 +548,36 @@ export function isWorkspaceMember(ws: CargoWorkspace, memberDir: string): boolea
  * is used (a nested crate outside any workspace keeps its own lock). Returns
  * null when no lock applies. `lockPaths` holds the lock paths that exist.
  *
- * Pure function, exported for testing.
+ * Also null, so that the manifest resolves as without a lock, when the answer
+ * is not known: the manifest sits deeper than `MAX_CARGO_LOCK_DEPTH`, or the
+ * step budget `work` ended while a workspace above it was being matched (the
+ * nearest lock would then be a guess that a member's stale lock could win).
+ *
+ * Exported for testing; it only reads its arguments and spends steps of `work`.
  */
 export function nearestCargoLock(
   manifestPath: string,
   lockPaths: Set<string>,
   workspaces: Map<string, CargoWorkspace> = new Map(),
+  work: WorkSteps = scanWork(),
 ): string | null {
-  const parts = manifestPath.split('/').slice(0, -1);
-  const lockAt = (i: number) => (i === 0 ? 'Cargo.lock' : `${parts.slice(0, i).join('/')}/Cargo.lock`);
+  const dirs = manifestDirs(manifestPath);
+  if (dirs === null) return null;
+  const depth = dirs.length - 1;
+  const ownDir = dirs[depth];
 
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const ws = workspaces.get(parts.slice(0, i).join('/'));
-    if (ws && isWorkspaceMember(ws, parts.slice(i).join('/'))) {
-      const lock = lockAt(i);
+  for (let i = depth - 1; i >= 0; i--) {
+    const ws = workspaces.get(dirs[i]);
+    if (!ws) continue;
+    const member = workspaceMembership(ws, i === 0 ? ownDir : ownDir.slice(dirs[i].length + 1), work);
+    if (member === null) return null;
+    if (member) {
+      const lock = lockIn(dirs[i]);
       return lockPaths.has(lock) ? lock : null;
     }
   }
-  for (let i = parts.length; i >= 0; i--) {
-    if (lockPaths.has(lockAt(i))) return lockAt(i);
+  for (let i = depth; i >= 0; i--) {
+    if (lockPaths.has(lockIn(dirs[i]))) return lockIn(dirs[i]);
   }
   return null;
 }
@@ -455,6 +598,11 @@ function parseDepLine(line: string): CargoDep | null {
   if (tableMatch) return { name: tableMatch[1], version: tableMatch[2] };
 
   return null;
+}
+
+/** A declaration with an over-long name or requirement is left out, and noted. */
+function declarationFits(dep: CargoDep): boolean {
+  return textFits('rust', 'name', dep.name) && textFits('rust', 'constraint', dep.version);
 }
 
 /**
@@ -503,14 +651,14 @@ export function parseCargoToml(content: string): CargoDep[] {
     const dep = parseDepLine(line);
     if (dep) {
       if (!budget.take()) break;
-      deps.push(dep);
+      if (declarationFits(dep)) deps.push(dep);
       continue;
     }
 
     const inheritName = workspaceInheritName(line);
     if (inheritName) {
       if (!budget.take()) break;
-      deps.push({ name: inheritName, version: '', inheritsWorkspace: true });
+      if (textFits('rust', 'name', inheritName)) deps.push({ name: inheritName, version: '', inheritsWorkspace: true });
     }
   }
 
@@ -540,7 +688,7 @@ export function parseCargoWorkspaceDeps(content: string): CargoDep[] {
     const dep = parseDepLine(line);
     if (dep) {
       if (!budget.take()) break;
-      deps.push(dep);
+      if (declarationFits(dep)) deps.push(dep);
     }
   }
 
@@ -590,20 +738,35 @@ export async function collectRustDeps(
   }
 
   // Locked versions per crate name, kept separately for every lockfile found.
-  const lockedByLock = new Map<string, Map<string, string[]>>();
+  // The candidates are the locks the git tree holds when the run saw all of it,
+  // and every directory at or above a manifest otherwise; the first
+  // `MAX_CARGO_LOCK_CANDIDATES` of them are read.
+  const lockedByLock = new Map<string, Map<string, LockedCrate>>();
+  const treeLocks = knownTreeLockPaths();
+  const candidates = discoverCargoLockPaths(contents.map((c) => c.path)).filter(
+    (candidate) => treeLocks === null || treeLocks.has(candidate),
+  );
+  const unread = new Set(candidates.slice(MAX_CARGO_LOCK_CANDIDATES));
   const lockContents = await fetchManifestContents(
     octokit,
     owner,
     repo,
-    discoverCargoLockPaths(contents.map((c) => c.path)),
+    candidates.slice(0, MAX_CARGO_LOCK_CANDIDATES),
     'rust',
   );
   for (const { path, content } of lockContents) {
-    const locked = new Map<string, string[]>();
+    const locked = new Map<string, LockedCrate>();
     for (const dep of parseCargoLock(content)) {
-      const versions = locked.get(dep.name) ?? [];
-      if (!versions.includes(dep.version)) versions.push(dep.version);
-      locked.set(dep.name, versions);
+      let crate = locked.get(dep.name);
+      if (crate === undefined) {
+        crate = { versions: [], seen: new Set(), weight: 0 };
+        locked.set(dep.name, crate);
+      }
+      if (crate.seen.has(dep.version)) continue;
+      crate.seen.add(dep.version);
+      const version = readLockedVersion(dep.version);
+      crate.versions.push(version);
+      crate.weight += weightOf(version);
     }
     lockedByLock.set(path, locked);
   }
@@ -611,21 +774,32 @@ export async function collectRustDeps(
   const workspaces = new Map<string, CargoWorkspace>();
   for (const { path, content } of contents) {
     const ws = parseCargoWorkspace(content, path);
-    if (ws) workspaces.set(path.split('/').slice(0, -1).join('/'), ws);
+    if (ws) workspaces.set(path.slice(0, Math.max(0, path.lastIndexOf('/'))), ws);
   }
+  const work = scanWork();
+  // The lock that governs a manifest, or null when none does or none can be
+  // named: see `MAX_CARGO_LOCK_DEPTH` and `nearestCargoLock`.
+  const governingLock = (path: string): string | null => {
+    const dirs = manifestDirs(path);
+    if (dirs === null || (unread.size > 0 && dirs.some((dir) => unread.has(lockIn(dir))))) {
+      noteDegraded(
+        'rust lockfiles over the limit',
+        `a manifest more than ${MAX_CARGO_LOCK_DEPTH} directories deep, or with a Cargo.lock past the first ${MAX_CARGO_LOCK_CANDIDATES}, was resolved without one`,
+      );
+      return null;
+    }
+    return nearestCargoLock(path, lockPaths, workspaces, work);
+  };
 
   // Pass 2: union member deps, resolving workspace-inherited versions, then
   // replacing each requirement by the version the lockfile resolved it to.
   const byName = new Map<string, CargoDep>();
   let requirementChars = 0;
   const mayResolve = (requirement: string): boolean => {
-    if (
-      requirement.length > MAX_CARGO_REQUIREMENT_CHARS ||
-      requirementChars + requirement.length > MAX_CARGO_REQUIREMENTS_TOTAL_CHARS
-    ) {
+    if (requirementChars + requirement.length > MAX_CARGO_REQUIREMENTS_TOTAL_CHARS) {
       noteDegraded(
         'rust requirements over the limit',
-        `a requirement over ${MAX_CARGO_REQUIREMENT_CHARS} characters, or past ${MAX_CARGO_REQUIREMENTS_TOTAL_CHARS} in all, was not resolved against Cargo.lock`,
+        `requirements past ${MAX_CARGO_REQUIREMENTS_TOTAL_CHARS} characters in all were not resolved against Cargo.lock`,
       );
       return false;
     }
@@ -633,16 +807,16 @@ export async function collectRustDeps(
     return true;
   };
   for (const { path, content } of contents) {
-    const lockPath = nearestCargoLock(path, lockPaths, workspaces);
-    const locked = (lockPath && lockedByLock.get(lockPath)) || new Map<string, string[]>();
+    const lockPath = governingLock(path);
+    const locked = lockPath === null ? undefined : lockedByLock.get(lockPath);
     for (const dep of parseCargoToml(content)) {
       if (byName.has(dep.name)) continue;
       const requirement = dep.inheritsWorkspace
         ? (workspaceVersions.get(dep.name) ?? '')
         : dep.version;
-      const lockedVersions = locked.get(dep.name) ?? [];
-      const exact =
-        lockedVersions.length > 0 && mayResolve(requirement) ? pickLockedVersion(requirement, lockedVersions) : null;
+      // A crate the lock does not hold asks nothing of it and uses none of the limits.
+      const crate = locked?.get(dep.name);
+      const exact = crate !== undefined && mayResolve(requirement) ? resolveAgainstLock(requirement, crate, work) : null;
       byName.set(dep.name, { name: dep.name, version: exact ?? requirement });
     }
   }

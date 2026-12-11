@@ -232,6 +232,13 @@ describe('parseCargoWorkspace / isWorkspaceMember', () => {
     ['*/*', 'a/b', true],
     ['*/x', 'a/x', true],
     ['a/**/b', 'a/c/b', true],
+    // a star at the end of a pattern also matches nothing at all
+    ['crates/foo*', 'crates/foo', true],
+    ['crates/foo**', 'crates/foo', true],
+    ['crates/*foo*', 'crates/foo', true],
+    ['crates/foo*', 'crates/fo', false],
+    // a run of stars is one star
+    ['crates/f***o', 'crates/foo', true],
   ];
   it.each(MEMBER_ROWS)('pattern %j against %j: %j', (pattern, dir, expected) => {
     expect(isWorkspaceMember({ members: [pattern], exclude: [] }, dir)).toBe(expected);

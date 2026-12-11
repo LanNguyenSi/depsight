@@ -17,12 +17,15 @@ import {
   npmVersionIsText,
   parseNpmJson,
 } from '@/lib/manifests/npm-text-limits';
-import { confirmRepositoryReadable, isNothingThere, noteDegraded } from '@/lib/scan/degraded';
+import { confirmRepositoryReadable, isNothingThere, noteDegraded, rememberTreeLockPaths } from '@/lib/scan/degraded';
 import { MAX_NPM_NAME_CHARS } from '@/lib/scan/entry-cap';
 import {
   MAX_MANIFEST_FILE_BYTES,
   admitFileContent,
   createDeclarationBudget,
+  noteWorkSpent,
+  scanWork,
+  type DeclarationBudget,
 } from '@/lib/scan/work-budget';
 
 export interface TreeEntry {
@@ -444,6 +447,7 @@ export async function detectEcosystem(
   let refs: ManifestRef[] = [];
   let observedLockfilePaths: ObservedLockfilePaths | null = null;
   let observedTreeFacts: ObservedTreeFacts | null = null;
+  let treeLockPaths: Set<string> | null = null;
   let needFallback = false;
   try {
     const ref = branch ?? (await resolveDefaultBranch(octokit, owner, repo));
@@ -468,6 +472,10 @@ export async function detectEcosystem(
       // downstream fetchers fall back to blind-probing every candidate, which
       // costs extra requests.
       observedLockfilePaths = selectLockfilePaths(tree);
+      treeLockPaths = new Set();
+      for (const entry of tree) {
+        if (entry.type === 'blob' && entry.path !== undefined && entry.path.endsWith('.lock')) treeLockPaths.add(entry.path);
+      }
       observedTreeFacts = {
         foreignLockfilePaths: selectForeignLockfilePaths(tree),
         manifestsCapped: allRefs.length > refs.length,
@@ -499,6 +507,10 @@ export async function detectEcosystem(
     for (const r of rootRefs) if (!seen.has(r.path)) refs.push(r);
     refs.sort((a, b) => depth(a.path) - depth(b.path) || a.path.localeCompare(b.path));
   }
+
+  // A complete walk knows every lock file there is: a reader that would probe
+  // each directory above a manifest for one (Cargo) asks for these only.
+  if (treeLockPaths !== null && !needFallback) rememberTreeLockPaths(treeLockPaths);
 
   const primary = pickPrimaryEcosystem(refs);
   const manifestPaths = refs.filter((r) => r.ecosystem === primary).map((r) => r.path);
@@ -540,6 +552,11 @@ export interface FetchedManifest {
  * The files of one batch are admitted in path order once the batch is in, so
  * which file of a batch the scan limit turns away does not depend on which
  * request finished first.
+ *
+ * GitHub's default contents type answers a file over 1 MB with an empty body
+ * (`encoding: "none"`, the real `size` beside it). That is a file over the
+ * limit, noted like one, and not an empty file: read as empty, a large lock
+ * would silently stop resolving.
  */
 export async function fetchManifestContents(
   octokit: Octokit,
@@ -553,11 +570,16 @@ export async function fetchManifestContents(
   for (let i = 0; i < paths.length; i += BATCH_SIZE) {
     const batch = paths.slice(i, i + BATCH_SIZE);
     const bodies = await Promise.all(
-      batch.map(async (path): Promise<Buffer | null> => {
+      batch.map(async (path): Promise<Buffer | { oversize: number } | null> => {
         try {
           const resp = await octokit.rest.repos.getContent({ owner, repo, path });
           if (!('content' in resp.data)) return null;
-          return Buffer.from(resp.data.content, 'base64');
+          const { content, encoding, size } = resp.data as { content: string; encoding?: string; size?: number };
+          const served = typeof size === 'number' ? size : 0;
+          if (encoding === 'none' || (content === '' && served > MAX_MANIFEST_FILE_BYTES)) {
+            return { oversize: Math.max(served, MAX_MANIFEST_FILE_BYTES + 1) };
+          }
+          return Buffer.from(content, 'base64');
         } catch (err) {
           // Missing (404) is skipped as "not there". Unreadable for any other
           // reason is skipped too so one bad path can't sink the scan, but it
@@ -569,7 +591,9 @@ export async function fetchManifestContents(
     );
     batch.forEach((path, j) => {
       const body = bodies[j];
-      if (body === null || !admitFileContent(ecosystem, body.length, MAX_MANIFEST_FILE_BYTES)) return;
+      if (body === null) return;
+      const bytes = Buffer.isBuffer(body) ? body.length : body.oversize;
+      if (!admitFileContent(ecosystem, bytes, MAX_MANIFEST_FILE_BYTES) || !Buffer.isBuffer(body)) return;
       results[i + j] = { path, content: body.toString('utf-8') };
     });
   }
@@ -699,11 +723,14 @@ export function lockfileVersionsOf(resolutions: LockfileResolutions, name: strin
  * semver when both parse as valid versions; when either doesn't, the
  * first-seen value (`a`) is kept (arbitrary but deterministic — an
  * unparseable version string won't match an OSV advisory either way).
+ *
+ * `va` and `vb` are the two versions as `semver` parsed them, null for one it
+ * does not read. The caller parses each version text once and keeps it. Parsed
+ * again for every observation of a name, four yarn.lock files of 126,000
+ * descriptors each, for versions of 120 prerelease identifiers, took 7 seconds.
  */
-function pickLowerVersion(a: string, b: string): string {
-  const va = semver.valid(a);
-  const vb = semver.valid(b);
-  if (va && vb) return semver.lt(va, vb) ? a : b;
+function pickLowerVersion(a: string, b: string, va: semver.SemVer | null, vb: semver.SemVer | null): string {
+  if (va && vb) return va.compare(vb) === -1 ? a : b;
   // When exactly one operand parses, keep the parseable one: it is the only
   // version that can match an OSV advisory. Only when neither parses does the
   // first-seen value win (deterministic-but-arbitrary; unmatchable either way).
@@ -725,6 +752,10 @@ function pickLowerVersion(a: string, b: string): string {
  * non-concrete (no-digit) version strings. A name or version over its length
  * limit (`npmNameFits`, `npmVersionFits`) is skipped before it is looked up, so
  * the maps hold no over-long key for any lockfile format; the skip is noted.
+ *
+ * Each observation makes at most one comparison, of two versions within the
+ * length limit that were each parsed once (`parsedVersions`), so the work is
+ * in proportion to the observations and takes none of the run's steps.
  */
 function createResolutionTracker(): {
   record: (name: string, version: string) => void;
@@ -734,6 +765,20 @@ function createResolutionTracker(): {
   const ambiguous = new Map<string, string>();
   const conflicted = new Set<string>();
   const observed = new Map<string, Set<string>>();
+  const parsedVersions = new Map<string, semver.SemVer | null>();
+
+  const parsedOf = (version: string): semver.SemVer | null => {
+    let parsed = parsedVersions.get(version);
+    if (parsed === undefined) {
+      parsed = semver.parse(version);
+      parsedVersions.set(version, parsed);
+    }
+    return parsed;
+  };
+  // Keep the lower of `known` and `version` as the fallback of `name`.
+  const keepLower = (name: string, known: string, version: string): void => {
+    ambiguous.set(name, pickLowerVersion(known, version, parsedOf(known), parsedOf(version)));
+  };
 
   const record = (name: string, version: string): void => {
     if (!npmNameFits(name) || !npmVersionFits(version)) return;
@@ -743,7 +788,8 @@ function createResolutionTracker(): {
     else observed.set(name, new Set([version]));
     if (conflicted.has(name)) {
       const lowest = ambiguous.get(name);
-      ambiguous.set(name, lowest === undefined ? version : pickLowerVersion(lowest, version));
+      if (lowest === undefined) ambiguous.set(name, version);
+      else keepLower(name, lowest, version);
       return;
     }
     const existing = resolved.get(name);
@@ -752,7 +798,7 @@ function createResolutionTracker(): {
     } else if (existing !== version) {
       resolved.delete(name);
       conflicted.add(name);
-      ambiguous.set(name, pickLowerVersion(existing, version));
+      keepLower(name, existing, version);
     }
     // existing === version: same resolution seen again, no-op.
   };
@@ -1066,10 +1112,15 @@ function splitDescriptorsRespectingQuotes(header: string): string[] {
  * contains a comma isn't torn apart before its quotes are stripped. A name over
  * the length limit is left out before it is collected (`npmNameFits`, which
  * notes it).
+ *
+ * Every descriptor is one declaration of `budget`: a block lists as many as
+ * its header line has room for, and each becomes an observation of its own.
+ * Null when the budget ends inside the header; the block is then not read.
  */
-function parseYarnDescriptors(header: string): string[] {
+function parseYarnDescriptors(header: string, budget: DeclarationBudget): string[] | null {
   const names = new Set<string>();
   for (const rawToken of splitDescriptorsRespectingQuotes(header)) {
+    if (!budget.take()) return null;
     let token = rawToken.trim();
     if (token.length >= 2 && token.startsWith('"') && token.endsWith('"')) {
       token = token.slice(1, -1);
@@ -1162,8 +1213,10 @@ export function parseYarnLockfileContentsList(contentsList: string[]): LockfileR
         commitBlock(); // commit the previous block before starting the new one
         blockNames = [];
         blockVersion = null;
-        if (!budget.take()) break; // the blocks past the budget are not read
-        blockNames = parseYarnDescriptors(rawLine.trimEnd().slice(0, -1));
+        // The block the budget ends in is not read, nor are the blocks after it.
+        const names = parseYarnDescriptors(rawLine.trimEnd().slice(0, -1), budget);
+        if (names === null) break;
+        blockNames = names;
         continue;
       }
 
@@ -1278,7 +1331,9 @@ export function mergeLockfileResolutions(
       const existing = merged.ambiguous.get(name);
       merged.ambiguous.set(
         name,
-        existing === undefined ? version : pickLowerVersion(existing, version),
+        existing === undefined
+          ? version
+          : pickLowerVersion(existing, version, semver.parse(existing), semver.parse(version)),
       );
     }
   }
@@ -1323,13 +1378,30 @@ export function mergeLockfileResolutions(
  * for text that is no JSON, and for a file with an object key over its limit
  * (`parseNpmJson`).
  */
-function parseNpmManifest(content: string): { data: unknown; skipped: boolean; misshapen: boolean } {
+function parseNpmManifest(
+  content: string,
+  keepFirst?: number,
+): { data: unknown; skipped: boolean; misshapen: boolean; kept: number } {
   const data = parseNpmJson(content);
-  if (!isPlainObject(data)) return { data, skipped: false, misshapen: false };
+  if (!isPlainObject(data)) return { data, skipped: false, misshapen: false, kept: 0 };
   const longText = mayHoldLongerText(content, MAX_NPM_NAME_CHARS);
   // The declarations of the four dependency maps past the per-file budget are
   // taken out like an entry with an over-long name: `skipped` says so.
-  const budget = createDeclarationBudget('npm');
+  //
+  // A scanner run reads a package.json twice: for the declarations, and again
+  // for the narrow override, which needs a copy of its own. The second read is
+  // given what the first one kept (`keepFirst`): it keeps exactly those
+  // declarations and counts nothing, so a file is counted once against the
+  // declaration limits of the run.
+  const counted = keepFirst === undefined ? createDeclarationBudget('npm') : null;
+  let kept = 0;
+  const budget = {
+    take(): boolean {
+      if (counted !== null ? !counted.take() : kept >= (keepFirst as number)) return false;
+      kept++;
+      return true;
+    },
+  };
   let skipped = false;
   let misshapen = false;
   if (!npmNameFits(data.name)) {
@@ -1391,8 +1463,13 @@ function parseNpmManifest(content: string): { data: unknown; skipped: boolean; m
       skipped = true;
     }
   }
-  return { data, skipped, misshapen };
+  return { data, skipped, misshapen, kept };
 }
+
+// How many declarations the first read of a fetched package.json kept, by the
+// file object the fetch returned (the narrow override is handed the same
+// objects). Not by path or content: neither is a text to hash again.
+const declarationsKept = new WeakMap<FetchedManifest, number>();
 
 /**
  * Fetch and JSON-parse the given package.json paths. Unreadable or malformed
@@ -1411,9 +1488,11 @@ export async function fetchNpmManifests(
   // The raw files with their paths, for the narrow override
   // (`resolveNarrowNpm`); same reads, no extra request.
   fetchedSink?.push(...fetched);
-  for (const { content } of fetched) {
+  for (const file of fetched) {
     try {
-      out.push(parseNpmManifest(content).data as ParsedNpmManifest);
+      const parsed = parseNpmManifest(file.content);
+      declarationsKept.set(file, parsed.kept);
+      out.push(parsed.data as ParsedNpmManifest);
     } catch {
       // Malformed JSON, or an over-long key: skip it.
     }
@@ -1745,10 +1824,15 @@ const DECLARING_DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDepend
 
 // A manifest whose dependency maps have an unexpected shape (not an object, a
 // spec that is not a string) counts as unread: it could declare anything.
-function readNarrowManifest(path: string, content: string, specs: NpmSpecReader): NarrowManifest | null {
+function readNarrowManifest(
+  path: string,
+  content: string,
+  specs: NpmSpecReader,
+  keepFirst?: number,
+): NarrowManifest | null {
   let parsed: ReturnType<typeof parseNpmManifest>;
   try {
-    parsed = parseNpmManifest(content);
+    parsed = parseNpmManifest(content, keepFirst);
   } catch {
     return null;
   }
@@ -2267,7 +2351,9 @@ function parseWorkspacePattern(raw: string): WorkspacePattern | null {
       return null;
     }
     if (part === '.' || part === '..') return null;
-    segments.push(part);
+    // A run of `*` inside a segment matches what one `*` does; joined here, no
+    // match walks the run again. (A segment that is `**` alone is the globstar.)
+    segments.push(part === GLOBSTAR_SEGMENT ? part : part.replace(/\*{2,}/g, '*'));
   }
   return { negate: bangs % 2 === 1, text, segments };
 }
@@ -2328,7 +2414,8 @@ function segmentMatches(segment: string, pattern: string, dot: boolean, budget: 
       return false;
     }
   }
-  while (p < pattern.length && pattern[p] === '*') p++;
+  // At most one `*` is left (`parseWorkspacePattern` joins a run of them).
+  if (p < pattern.length && pattern[p] === '*') p++;
   return p === pattern.length;
 }
 
@@ -2405,11 +2492,37 @@ function patternMatchesPath(path: readonly string[], pattern: readonly string[],
  * when `rootWorkspaces` is no shape npm reads or a bound is hit
  * (`MAX_WORKSPACE_PATTERNS`, `MAX_WORKSPACE_PATTERN_CHARS`, `maxSteps`):
  * nothing can be said.
+ *
+ * The steps of every call in one scanner run come out of the run's step budget
+ * (`MAX_SCAN_WORK_STEPS`): a repository with a hundred workspace roots gets
+ * what one root gets, not a hundred times that. A call that runs out of steps
+ * answers null, and the scan is noted as degraded.
  */
 export function matchWorkspacePatterns(
   rootWorkspaces: unknown,
   folders: Iterable<string>,
   maxSteps: number = MAX_WORKSPACE_MATCH_STEPS,
+): Set<string> | 'unsupported' | null {
+  const work = scanWork();
+  const granted = Math.min(maxSteps, Math.max(work.remaining, 0));
+  const budget: PatternBudget = { remaining: granted };
+  const matched = matchPatternsWithin(rootWorkspaces, folders, budget);
+  if (budget.remaining >= 0) {
+    work.remaining -= granted - budget.remaining;
+    return matched;
+  }
+  // Out of steps, at the limit of this call or at what the run had left: the
+  // step that did not fit is counted too, which leaves a run that had no more
+  // than the call was granted below zero.
+  work.remaining -= granted + 1;
+  noteWorkSpent('npm');
+  return null;
+}
+
+function matchPatternsWithin(
+  rootWorkspaces: unknown,
+  folders: Iterable<string>,
+  budget: PatternBudget,
 ): Set<string> | 'unsupported' | null {
   const list = Array.isArray(rootWorkspaces) ? rootWorkspaces : isPlainObject(rootWorkspaces) ? ownValue(rootWorkspaces, 'packages') : undefined;
   if (!Array.isArray(list) || list.length > MAX_WORKSPACE_PATTERNS) return null;
@@ -2420,7 +2533,6 @@ export function matchWorkspacePatterns(
     if (pattern === null || hasTooManyGlobstars(pattern.segments) || (!pattern.negate && hasDotSegmentAfterGlobstar(pattern.segments))) return 'unsupported';
     parsed.push(pattern);
   }
-  const budget: PatternBudget = { remaining: maxSteps };
   const asPath = (pattern: WorkspacePattern) => pattern.text.split('/');
   const positives: WorkspacePattern[] = [];
   const negations: WorkspacePattern[] = [];
@@ -2782,11 +2894,14 @@ function computeNarrowNpm(inputs: NarrowNpmInputs, specs: NpmSpecReader): Narrow
     observedLockfilePaths != null && observedTreeFacts != null && !observedTreeFacts.manifestsCapped;
   if (!treeWalkComplete) return NO_NARROW_RESOLUTION;
 
-  const rawManifests = new Map(inputs.manifestFiles.map((f) => [f.path, f.content]));
+  const rawManifests = new Map(inputs.manifestFiles.map((f) => [f.path, f]));
   const manifestByPath = new Map<string, NarrowManifest | null>();
   for (const path of manifestPaths) {
     const raw = rawManifests.get(path);
-    manifestByPath.set(path, raw === undefined ? null : readNarrowManifest(path, raw, specs));
+    manifestByPath.set(
+      path,
+      raw === undefined ? null : readNarrowManifest(path, raw.content, specs, declarationsKept.get(raw)),
+    );
   }
   const manifests = [...manifestByPath.values()].filter((m): m is NarrowManifest => m !== null);
   const nothingSkipped = manifests.every((m) => !m.entriesSkipped);

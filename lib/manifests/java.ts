@@ -1,6 +1,7 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
 import { parseGradleDependencies } from '@/lib/manifests/gradle';
-import { createDeclarationBudget, type DeclarationBudget } from '@/lib/scan/work-budget';
+import { readTag } from '@/lib/manifests/xml-tag';
+import { createDeclarationBudget, textFits, type DeclarationBudget } from '@/lib/scan/work-budget';
 
 export interface MavenDependency {
   groupId: string;
@@ -46,52 +47,6 @@ function* sectionBodies(xml: string, tag: string): Generator<string> {
   }
 }
 
-const LINE_TERMINATORS = /[\n\r\u2028\u2029]/g;
-
-function isSpace(c: string): boolean {
-  return /\s/.test(c);
-}
-
-/**
- * The text of the first `<tag>` of `block` that reads as
- * `/<tag>\s*(.*?)\s*<\/tag>/` does (`.` stops at a line terminator): the text up
- * to the first closing tag after the opening tag, without whitespace at either
- * end, when that holds no line terminator; an opening tag whose text holds one
- * is passed over for the next one. Null when there is none. The regex tries
- * every opening tag against the rest of the block and every split of the
- * whitespace around the text, which takes time quadratic and cubic in what the
- * block holds; this reads each character a bounded number of times.
- */
-function readTag(block: string, tag: string): string | null {
-  const open = `<${tag}>`;
-  const close = `</${tag}>`;
-  let from = 0;
-  let closeAt = -1; // the closing tag that the opening tags below share
-  let textEnd = 0; // the end of the text before closeAt, whitespace not counted
-  for (;;) {
-    const start = block.indexOf(open, from);
-    if (start === -1) return null;
-    const contentStart = start + open.length;
-    if (closeAt < contentStart) {
-      closeAt = block.indexOf(close, contentStart);
-      if (closeAt === -1) return null;
-      textEnd = closeAt;
-      while (textEnd > contentStart && isSpace(block[textEnd - 1])) textEnd--;
-    }
-    let textStart = contentStart;
-    while (textStart < textEnd && isSpace(block[textStart])) textStart++;
-    if (textStart >= textEnd) return '';
-    LINE_TERMINATORS.lastIndex = textStart;
-    const terminator = LINE_TERMINATORS.exec(block);
-    if (terminator === null || terminator.index >= textEnd) return block.slice(textStart, textEnd);
-    // This text holds a line terminator. Every opening tag before it has the
-    // terminator in its text too, except one that is followed by whitespace
-    // only up to it; the next candidate is that one or one past the terminator.
-    const nearest = block.lastIndexOf(open, terminator.index);
-    from = nearest > start ? nearest : terminator.index + 1;
-  }
-}
-
 /**
  * Parse every `<dependency>` block in the given XML fragment into coordinates +
  * an optional version. A version that is absent or a `${...}` property
@@ -112,6 +67,10 @@ function parseDependencyBlocks(xml: string, budget: DeclarationBudget): RawMaven
     const versionText = readTag(block, 'version');
     // Skip property references like ${project.version} — treat as unresolved.
     const version = versionText !== null && !versionText.startsWith('${') ? versionText : null;
+
+    // A block with an over-long coordinate or version is left out, and noted.
+    if (!textFits('java', 'name', groupId) || !textFits('java', 'name', artifactId)) continue;
+    if (!textFits('java', 'constraint', version)) continue;
 
     deps.push({ groupId, artifactId, version });
   }

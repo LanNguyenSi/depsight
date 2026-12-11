@@ -8,6 +8,7 @@
 // to the same pass for its values: no reader of it has to ask how long a
 // `name`, a `resolved` or any other of its strings is.
 import { noteDegraded } from '@/lib/scan/degraded';
+import { textFits } from '@/lib/scan/work-budget';
 import {
   MAX_NPM_JSON_KEY_CHARS,
   MAX_NPM_NAME_CHARS,
@@ -109,16 +110,11 @@ export function isJsonContainer(value: unknown): value is object {
  * May `name` be used as a package name? False for a string over
  * `MAX_NPM_NAME_CHARS` and for an array or object, whose text a later `String`
  * or template would make as long as the file allows; the caller skips it and
- * the scan is noted as degraded. A number, a boolean or null passes.
+ * the scan is noted as degraded. A number, a boolean or null passes. The rule
+ * is the one every ecosystem applies (`textFits`), with the npm limits.
  */
 export function npmNameFits(name: unknown): boolean {
-  if (isJsonContainer(name)) {
-    noteDegraded('npm package names', 'an array or object in place of a name, skipped');
-    return false;
-  }
-  if (typeof name !== 'string' || name.length <= MAX_NPM_NAME_CHARS) return true;
-  noteDegraded('npm package names', `over ${MAX_NPM_NAME_CHARS} characters, skipped`);
-  return false;
+  return textFits('npm', 'name', name, MAX_NPM_NAME_CHARS);
 }
 
 /**
@@ -126,15 +122,10 @@ export function npmNameFits(name: unknown): boolean {
  * for an array or object.
  */
 export function npmVersionIsText(version: unknown): boolean {
-  if (!isJsonContainer(version)) return true;
-  noteDegraded('npm versions', 'an array or object in place of a version, skipped');
-  return false;
+  return textFits('npm', 'version', version, Infinity);
 }
 
 /** The same as `npmNameFits` for a version and `MAX_NPM_VERSION_CHARS`. */
 export function npmVersionFits(version: unknown): boolean {
-  if (!npmVersionIsText(version)) return false;
-  if (typeof version !== 'string' || version.length <= MAX_NPM_VERSION_CHARS) return true;
-  noteDegraded('npm versions', `over ${MAX_NPM_VERSION_CHARS} characters, skipped`);
-  return false;
+  return textFits('npm', 'version', version, MAX_NPM_VERSION_CHARS);
 }
