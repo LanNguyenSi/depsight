@@ -11,12 +11,14 @@ import {
 import { NpmSpecReader, isWildcardRange } from '@/lib/manifests/npm-spec-reader';
 import {
   isJsonContainer,
+  mayHoldLongerText,
   npmNameFits,
   npmVersionFits,
   npmVersionIsText,
   parseNpmJson,
 } from '@/lib/manifests/npm-text-limits';
 import { confirmRepositoryReadable, isNothingThere, noteDegraded } from '@/lib/scan/degraded';
+import { MAX_NPM_NAME_CHARS } from '@/lib/scan/entry-cap';
 
 export interface TreeEntry {
   path?: string;
@@ -1300,6 +1302,7 @@ export function mergeLockfileResolutions(
 function parseNpmManifest(content: string): { data: unknown; skipped: boolean; misshapen: boolean } {
   const data = parseNpmJson(content);
   if (!isPlainObject(data)) return { data, skipped: false, misshapen: false };
+  const longText = mayHoldLongerText(content, MAX_NPM_NAME_CHARS);
   let skipped = false;
   let misshapen = false;
   if (!npmNameFits(data.name)) {
@@ -1320,6 +1323,8 @@ function parseNpmManifest(content: string): { data: unknown; skipped: boolean; m
       misshapen = true;
       continue;
     }
+    // In a file without a text over the name limit only the shape of a spec is left to check.
+    if (!longText && !Object.values(map).some(isJsonContainer)) continue;
     for (const [key, spec] of Object.entries(map)) {
       // Never turned into text: that alone can cost more than reading the file.
       if (isJsonContainer(spec)) {

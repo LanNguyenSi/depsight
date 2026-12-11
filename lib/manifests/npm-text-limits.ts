@@ -24,6 +24,24 @@ function isJsonWhitespace(code: number): boolean {
 }
 
 /**
+ * Can the text hold a string literal of more than `limit` characters at all?
+ * Without an escaped quote every quote ends or starts a literal, so a longer
+ * one leaves a stretch of more than `limit` characters without a quote. Looking
+ * backwards for a quote from the end of each such stretch skips most of the
+ * text, so an ordinary file is cleared without reading it character by character.
+ */
+export function mayHoldLongerText(text: string, limit: number): boolean {
+  if (text.includes('\\"')) return true;
+  let quote = -1;
+  while (quote + limit + 1 < text.length) {
+    const next = text.lastIndexOf('"', quote + limit + 1);
+    if (next <= quote) return true;
+    quote = next;
+  }
+  return false;
+}
+
+/**
  * Does the JSON text hold an object key of more than `keyLimit` characters, or
  * any other string of more than `valueLimit`? One pass over the raw text, which
  * needs no valid JSON: string literals are found the way the parser finds them
@@ -32,6 +50,7 @@ function isJsonWhitespace(code: number): boolean {
  * the length of the string they stand for.
  */
 function overlongText(text: string, keyLimit: number, valueLimit: number): 'key' | 'value' | null {
+  if (!mayHoldLongerText(text, Math.min(keyLimit, valueLimit))) return null;
   const end = text.length;
   let i = 0;
   while (i < end) {
