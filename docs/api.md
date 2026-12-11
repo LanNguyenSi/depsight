@@ -17,7 +17,7 @@ The table lists every route handler except the NextAuth handlers under `/api/aut
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/api/scan` | Trigger CVE scan for a repository (body: `{ repoId }`); the answer carries `degradedReason`, null unless a source could not be read; rate limited, see [Rate limits](#rate-limits) |
+| `POST` | `/api/scan` | Trigger CVE scan for a repository (body: `{ repoId }`); the answer carries `degradedReason`, null unless a source could not be read or the scan hit the dependency entry limit or a work budget of the npm resolution; rate limited, see [Rate limits](#rate-limits) |
 | `GET` | `/api/scan` | Latest completed CVE scan of a repository (`?repoId=`). Each advisory carries `state`: null while the finding is open, else `{ status: 'ACKNOWLEDGED' \| 'IGNORED', note, setBy, setAt }`. The counts and risk score include ignored findings |
 | `PUT` | `/api/advisory-state` | Acknowledge or ignore one finding (body: `{ repoId, ghsaId, packageName, status: 'ACKNOWLEDGED' \| 'IGNORED', note? }`, note up to 500 characters). 404 for a repository the caller does not own or an advisory that repository never reported. Session or `WRITE` Bearer token |
 | `DELETE` | `/api/advisory-state` | Clear the state of one finding, it is open again (body: `{ repoId, ghsaId, packageName }`). Idempotent. Session or `WRITE` Bearer token |
@@ -210,7 +210,7 @@ A user's outgoing webhooks (Settings, or `/api/webhooks` from a signed-in sessio
 }
 ```
 
-`scanType` is `cve`, `license` or `deps`, and `summary` follows it: `{ cveCount, riskScore, criticalCount, highCount }` for a CVE scan, `{ licenseCount, conflictCount }` for a license scan, and `{ summary: { total, upToDate, outdated, majorBehind, deprecated, unknown, outdatedPercent } }` for a dependency scan. `degradedReason` is null unless a source could not be read (see [Known limitations](features.md#known-limitations)). Policy violation messages are in German.
+`scanType` is `cve`, `license` or `deps`, and `summary` follows it: `{ cveCount, riskScore, criticalCount, highCount }` for a CVE scan, `{ licenseCount, conflictCount }` for a license scan, and `{ summary: { total, upToDate, outdated, majorBehind, deprecated, unknown, outdatedPercent } }` for a dependency scan. `degradedReason` is null unless a source could not be read or the scan hit the dependency entry limit or a work budget of the npm resolution (see [Known limitations](features.md#known-limitations)). Policy violation messages are in German.
 
 Each delivery is a `POST` with the JSON body and these headers:
 

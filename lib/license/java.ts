@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectJavaDeps } from '@/lib/manifests/java';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { LicenseEntry } from './detector';
 import {
   COPYLEFT_CLASSIFICATION,
@@ -65,7 +66,7 @@ export async function scanJavaLicenses(
   const results: LicenseEntry[] = [];
 
   // 1. Read every discovered pom.xml (root + reactor modules) and union deps.
-  const deps = await collectJavaDeps(octokit, owner, repo, manifestPaths);
+  const deps = capDependencyEntries(await collectJavaDeps(octokit, owner, repo, manifestPaths), 'java');
   if (deps.length === 0) return [];
 
   // 2. Fetch license info from Maven Central POMs in batches

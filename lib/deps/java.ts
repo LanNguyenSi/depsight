@@ -1,6 +1,7 @@
 import type { DependencyInfo } from './age-checker';
 import { createGitHubClient } from '@/lib/github';
 import { collectJavaDeps, type MavenDependency } from '@/lib/manifests/java';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import {
   fetchRegistryBody,
   MAVEN_CENTRAL_MAX_BYTES,
@@ -102,7 +103,7 @@ export async function scanJavaDeps(
 
   // 1. Read every discovered pom.xml (root + reactor modules) and union their
   //    declared dependencies.
-  const deps = await collectJavaDeps(octokit, owner, repo, manifestPaths);
+  const deps = capDependencyEntries(await collectJavaDeps(octokit, owner, repo, manifestPaths), 'java');
   if (deps.length === 0) return [];
 
   // 2. Query Maven Central for each dependency in batches

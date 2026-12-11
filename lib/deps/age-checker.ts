@@ -2,6 +2,8 @@ import semver from 'semver';
 import { createGitHubClient } from '@/lib/github';
 import { collectNpmReportVersions, type NpmReportVersion } from '@/lib/cve/osv';
 import { noteDegraded } from '@/lib/scan/degraded';
+import { capDependencyEntries, MAX_NPM_VERSION_CHARS } from '@/lib/scan/entry-cap';
+import { NpmSpecReader } from '@/lib/manifests/npm-spec-reader';
 import { readBodyCapped } from '@/lib/pr/webhook-security';
 import { getEcosystemLabel, type Ecosystem } from '@/lib/ecosystem';
 import {
@@ -169,13 +171,17 @@ export async function analyzeDepAge(
   if (manifests.length === 0) return buildResult([]);
 
   // Combine prod + dev deps across all manifests, dropping workspace-internal refs.
-  const allDeps = unionNpmDeps(manifests);
+  // The cut keeps the lookups below (lockfile and narrow proofs read the full
+  // manifests) and only trims the registry fan-out and the stored rows.
+  const specs = new NpmSpecReader();
+  const allDeps = capDependencyEntries(unionNpmDeps(manifests, specs), 'npm');
 
   // Per name, today's floor strip or the version each declaring project's own
   // lockfile proves (see `resolveNpmReportVersions`).
   const reportVersions = await resolveNpmReportVersions(octokit, owner, repo, manifestPaths, {
     manifests,
     manifestFiles,
+    specs,
     observedLockfilePaths: ecosystemInfo.observedLockfilePaths,
     observedTreeFacts: ecosystemInfo.observedTreeFacts,
   });
@@ -200,9 +206,14 @@ export async function analyzeDepAge(
           // lockfiles prove when the row is raised, else the manifest floor
           // (leading range operator stripped).
           const cleanInstalled = reportedVersion(versionSpec, reportVersions.get(name));
-          const isDeprecated = isDeprecatedVersion(data, cleanInstalled);
-          const installedPublishedAt = data.time?.[cleanInstalled]
-            ? new Date(data.time[cleanInstalled])
+          // The row as a key of the packument's `versions` and `time` maps. A
+          // floor strip can be as long as its spec and a property read interns
+          // its key; no version is longer than semver allows, so a longer text
+          // is in neither map and is not looked up.
+          const installedKey = cleanInstalled.length <= MAX_NPM_VERSION_CHARS ? cleanInstalled : null;
+          const isDeprecated = installedKey !== null && isDeprecatedVersion(data, installedKey);
+          const installedPublishedAt = installedKey !== null && data.time?.[installedKey]
+            ? new Date(data.time[installedKey])
             : null;
 
           // Get publish date for latest version
@@ -306,6 +317,7 @@ async function resolveNpmReportVersions(
   fetched: {
     manifests: ParsedNpmManifest[];
     manifestFiles: FetchedManifest[];
+    specs: NpmSpecReader;
     observedLockfilePaths: { npm: string[]; yarn: string[] } | null | undefined;
     observedTreeFacts: ObservedTreeFacts | null | undefined;
   },
@@ -318,7 +330,7 @@ async function resolveNpmReportVersions(
       manifestPaths,
       fetched.observedLockfilePaths,
       fetched.observedTreeFacts,
-      { manifests: fetched.manifests, manifestFiles: fetched.manifestFiles },
+      { manifests: fetched.manifests, manifestFiles: fetched.manifestFiles, specs: fetched.specs },
       // The report reads the proof without the CVE scan's `overrides` block.
       { overridesDoNotBlock: true },
     );

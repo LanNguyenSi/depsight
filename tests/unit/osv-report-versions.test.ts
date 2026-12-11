@@ -18,6 +18,8 @@ vi.mock('@/lib/github', async () => (await import('./helpers/npm-repo-fixture'))
 
 const narrowStub = vi.hoisted(() => ({
   additions: [] as Array<{ name: string; version: string }>,
+  /** How often the resolution's `additions` list was read. */
+  additionReads: 0,
   dropSafe: vi.fn<(name: string, baseVersion: string) => boolean>(() => true),
 }));
 
@@ -25,13 +27,20 @@ vi.mock('@/lib/manifest-discovery', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/manifest-discovery')>();
   return {
     ...actual,
-    resolveNarrowNpm: () => ({ additions: narrowStub.additions, dropSafe: narrowStub.dropSafe }),
+    resolveNarrowNpm: () => ({
+      get additions() {
+        narrowStub.additionReads += 1;
+        return narrowStub.additions;
+      },
+      dropSafe: narrowStub.dropSafe,
+    }),
   };
 });
 
 import { createGitHubClient } from '@/lib/github';
 import { collectNpmReportVersions, fetchOsvAdvisories } from '@/lib/cve/osv';
-import { loadRepo, pkg, runScan } from './helpers/npm-repo-fixture';
+import { trackDegraded } from '@/lib/scan/degraded';
+import { loadRepo, pkg, runScan, v3 } from './helpers/npm-repo-fixture';
 
 /** The report rows for one project declaring `vite` (and optionally other packages) with the given specs. */
 async function rows(deps: Record<string, string>) {
@@ -51,6 +60,7 @@ const vite = async (spec: string) => (await rows({ vite: spec })).find((r) => r.
 
 beforeEach(() => {
   narrowStub.additions = [];
+  narrowStub.additionReads = 0;
   narrowStub.dropSafe.mockReset();
   narrowStub.dropSafe.mockReturnValue(true);
 });
@@ -264,4 +274,94 @@ describe('the floor is the same one the CVE scan queries when nothing is resolve
     });
     expect(queries).toEqual(['react@8.0.0', 'vite@7.3.6']);
   });
+});
+
+describe('collectNpmReportVersions: cost grows linearly with the number of names', () => {
+  // A scan must not re-walk every manifest and every narrow addition once per
+  // name. The counts below are taken at the boundary the report reads: how
+  // often the manifest's peer map is enumerated and how often the resolution's
+  // addition list is read, whatever the number of names.
+  const NAMES = 2000;
+  const names = Array.from({ length: NAMES }, (_, i) => `pkg-${i}`);
+
+  async function reportFor(manifests: Array<Record<string, unknown>>) {
+    loadRepo({ files: {} });
+    return collectNpmReportVersions(
+      createGitHubClient('t'),
+      'o',
+      'r',
+      manifests.map((_, i) => `m${i}/package.json`),
+      { npm: [], yarn: [] },
+      null,
+      { manifests: manifests as never, manifestFiles: [] },
+    );
+  }
+
+  /** A peer map that counts how often it is enumerated. */
+  function countedPeers(entries: Record<string, unknown>) {
+    const counter = { enumerations: 0 };
+    const map = new Proxy(entries, {
+      ownKeys(target) {
+        counter.enumerations += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    return { map, counter };
+  }
+
+  it('enumerates the peer map once and reads the additions a constant number of times for 2000 names, with unchanged results', async () => {
+    const { map, counter } = countedPeers({
+      // Declared outside dependencies by key, by alias target, and a non-string spec.
+      'pkg-1': '^1.0.0',
+      alias: 'npm:pkg-3@^1.0.0',
+      'pkg-5': 5,
+      // The key of an alias is not a declaration of itself.
+      'pkg-7': 'npm:other@^1.0.0',
+    });
+    narrowStub.additions = names.map((name) => ({ name, version: '1.5.0' }));
+    narrowStub.additions.push({ name: 'pkg-0', version: '1.2.0' });
+
+    const result = await reportFor([
+      { name: 'app', dependencies: Object.fromEntries(names.map((n) => [n, '^1.0.0'])), peerDependencies: map },
+      { name: 'lib', bundleDependencies: ['pkg-9'] },
+    ]);
+
+    expect(counter.enumerations).toBe(1);
+    // The per-name index reads the list once; a per-name walk would read it 2000 times.
+    expect(narrowStub.additionReads).toBeLessThanOrEqual(1);
+    const raised = new Map(result.map((r) => [r.name, r.raisedTo]));
+    // Kept at the floor: peer key, alias target, non-string spec, bundled name.
+    for (const kept of ['pkg-1', 'pkg-3', 'pkg-5', 'pkg-9']) expect(raised.get(kept)).toBeNull();
+    // Raised: the lowest of the additions for the name (1.2.0 beats 1.5.0), others at 1.5.0.
+    expect(raised.get('pkg-0')).toBe('1.2.0');
+    expect(raised.get('pkg-7')).toBe('1.5.0');
+    expect(raised.get('pkg-1999')).toBe('1.5.0');
+    expect(result).toHaveLength(NAMES);
+  });
+});
+
+describe('collectNpmReportVersions: the report does not pay for the entry list of the CVE scan', () => {
+  it('a range and lockfile that use up the comparator budget of the CVE scan leave the report undegraded', async () => {
+    const copies = Object.fromEntries(
+      Array.from({ length: 2000 }, (_, j) => [`node_modules/h${j}/node_modules/dup`, `1.${j}.0`]),
+    );
+    const files = {
+      'package.json': pkg({
+        name: 'app',
+        dependencies: { dup: Array.from({ length: 1500 }, (_, i) => `^${i + 20}.1.1`).join('||') },
+      }),
+      'package-lock.json': v3(copies),
+    };
+    const observed = { npm: ['package-lock.json'], yarn: [] };
+
+    const cve = await runScan(fetchOsvAdvisories, { files });
+    expect(cve.degraded).toContain('npm range checks');
+
+    loadRepo({ files });
+    const report = await trackDegraded(() =>
+      collectNpmReportVersions(createGitHubClient('t'), 'o', 'r', ['package.json'], observed, null),
+    );
+    expect(report.value.map((row) => row.name)).toEqual(['dup']);
+    expect(report.degraded).toBeNull();
+  }, 60_000);
 });

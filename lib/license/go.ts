@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectGoDeps } from '@/lib/manifests/go';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { LicenseEntry } from './detector';
 
 /**
@@ -20,7 +21,7 @@ export async function scanGoLicenses(
 
   // Read every discovered go.mod and union the required modules (repo-local
   // modules filtered out).
-  const modules = await collectGoDeps(octokit, owner, repo, manifestPaths);
+  const modules = capDependencyEntries(await collectGoDeps(octokit, owner, repo, manifestPaths), 'go');
 
   // For Go packages, license detection requires scraping pkg.go.dev or
   // inspecting the source repository directly. Without that, we mark all

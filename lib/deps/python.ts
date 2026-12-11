@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPythonDeps } from '@/lib/manifests/python';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { DependencyInfo, DependencyStatus } from './age-checker';
 import {
   fetchRegistryBody,
@@ -74,7 +75,10 @@ export async function scanPythonDeps(
   const octokit = createGitHubClient(accessToken);
   const deps: DependencyInfo[] = [];
 
-  const parsedDeps = await collectPythonDeps(octokit, owner, repo, manifestPaths);
+  const parsedDeps = capDependencyEntries(
+    await collectPythonDeps(octokit, owner, repo, manifestPaths),
+    'python',
+  );
   if (parsedDeps.length === 0) return [];
 
   // Batch PyPI registry lookups

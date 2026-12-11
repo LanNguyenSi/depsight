@@ -1,5 +1,6 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPhpDeps } from '@/lib/manifests/php';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import type { LicenseEntry } from './detector';
 import { classifyLicense } from './classifier';
 import {
@@ -30,7 +31,10 @@ export async function scanPhpLicenses(
   const octokit = createGitHubClient(accessToken);
   const licenses: LicenseEntry[] = [];
 
-  const parsedDeps = await collectPhpDeps(octokit, owner, repo, manifestPaths);
+  const parsedDeps = capDependencyEntries(
+    await collectPhpDeps(octokit, owner, repo, manifestPaths),
+    'php',
+  );
   if (parsedDeps.length === 0) return [];
 
   const BATCH_SIZE = 10;

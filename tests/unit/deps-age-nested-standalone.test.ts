@@ -41,6 +41,7 @@ import {
   resolveNarrowNpm,
   type NarrowNpmInputs,
 } from '@/lib/manifest-discovery';
+import { MAX_NPM_JSON_KEY_CHARS } from '@/lib/scan/entry-cap';
 import { installed, knows, NOW, report, type Registry } from './helpers/dep-age-report';
 import { loadRepo, pkg, runScan, type Scenario } from './helpers/npm-repo-fixture';
 
@@ -593,7 +594,8 @@ describe('the folders a root lockfile key claims', () => {
 });
 
 describe('a root lockfile with one very long key next to a nested standalone project', () => {
-  const longKey = Array.from({ length: 100_000 }, () => 'ab').join('/');
+  // About as long as an object key of a lockfile may be: with `mcp/` in front it is still within the limit.
+  const longKey = Array.from({ length: Math.floor(MAX_NPM_JSON_KEY_CHARS / 3) - 1 }, () => 'ab').join('/');
 
   it('the rule is unchanged: the nested project is read, within a time budget', async () => {
     const s = deployPanel({ rootLockExtra: { [longKey]: {} } });
@@ -609,7 +611,15 @@ describe('a root lockfile with one very long key next to a nested standalone pro
 
   it('a long key below the nested folder still claims the folder', async () => {
     const s = deployPanel({ rootLockExtra: { [`mcp/${longKey}`]: {} } });
+    expect(`mcp/${longKey}`.length).toBeLessThanOrEqual(MAX_NPM_JSON_KEY_CHARS);
     expect(await rows(s)).toEqual(FLOORS);
+  });
+
+  it('a key over the length limit: the root lockfile is not read, every row keeps the floor and the report is degraded', async () => {
+    const s = deployPanel({ rootLockExtra: { ['k'.repeat(MAX_NPM_JSON_KEY_CHARS + 1)]: {} } });
+    const { rows: reported, degraded } = await report(s, registry);
+    expect(installed(reported)).toEqual(FLOORS);
+    expect(degraded).toBe(`npm files: an object key over ${MAX_NPM_JSON_KEY_CHARS} characters, file not read`);
   });
 });
 

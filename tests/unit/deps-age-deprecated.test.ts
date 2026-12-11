@@ -118,6 +118,24 @@ describe('analyzeDepAge: DEPRECATED from the shown version of the packument', ()
     expect(rows[0]).toMatchObject({ installedVersion: '8', status: 'OUTDATED', isDeprecated: false });
   });
 
+  it('a strip longer than any version is a key of neither packument map: it is not looked up', async () => {
+    // A property read interns its key, so repository text of any length must not become one.
+    const reads: string[] = [];
+    const time = new Proxy(Object.fromEntries([T('1.2.4')]), {
+      get(target, key, receiver) {
+        if (typeof key === 'string') reads.push(key);
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const strip = `1.2.3-${'a'.repeat(300)}`;
+    const { rows } = await report(single(`^${strip}`), {
+      'old-thing': { latest: '1.2.4', versions: ['1.2.4'], time },
+    });
+    expect(rows[0]).toMatchObject({ installedVersion: strip, isDeprecated: false, publishedAt: null });
+    expect(reads).toContain('1.2.4'); // the latest version is looked up
+    expect(reads.filter((key) => key.length > 256)).toEqual([]);
+  });
+
   it('a top-level `deprecated` with no message on the shown version: not deprecated (the top-level read is gone)', async () => {
     const { rows } = await report(single('1.2.3'), {
       'old-thing': {

@@ -69,7 +69,7 @@ export function scanFailureData(scanner: ScannerKey, error: unknown) {
  * failure, leaves the scanner's success timestamp and lastScannedAt alone.
  */
 export function scanDegradedData(scanner: ScannerKey, reasons: string) {
-  return scanFailureData(scanner, `Source unreadable, result may be incomplete: ${reasons}`);
+  return scanFailureData(scanner, `Result may be incomplete: ${reasons}`);
 }
 
 /**
