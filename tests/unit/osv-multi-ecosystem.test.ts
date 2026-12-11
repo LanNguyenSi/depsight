@@ -700,6 +700,32 @@ describe('npm resolution: the work of reading declared ranges', () => {
       maxParsedChars: 3 * chain(5000).length,
       queries: COPIES,
     },
+    {
+      name: 'a long range repeated in 50 lockfile entries of a workspace is parsed once per mode',
+      files: {
+        'package.json': app({ dup: `${chain(500)}||^1.0.0` }, { workspaces: ['p/*'] }),
+        'p/a/package.json': JSON.stringify({ name: 'a', version: '1.0.0' }),
+        'package-lock.json': JSON.stringify({
+          lockfileVersion: 3,
+          packages: {
+            '': { name: 'app', workspaces: ['p/*'] },
+            'p/a': { name: 'a', version: '1.0.0' },
+            'node_modules/a': { link: true, resolved: 'p/a' },
+            'node_modules/dup': { version: '1.5.0' },
+            ...Object.fromEntries(
+              Array.from({ length: 50 }, (_, i) => [
+                `node_modules/e${i}`,
+                { version: '1.0.0', dependencies: { dup: `${chain(500)}||^1.0.0` } },
+              ]),
+            ),
+          },
+        }),
+      },
+      degraded: null,
+      maxComparators: 50_000,
+      maxParsedChars: 2 * chain(500).length + 100,
+      queries: 1,
+    },
   ])('$name', async ({ files, degraded, maxComparators, maxParsedChars, queries }) => {
     const scanned = await scanCounting(files);
 
