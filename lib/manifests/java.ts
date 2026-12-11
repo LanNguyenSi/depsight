@@ -1,5 +1,7 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
 import { parseGradleDependencies } from '@/lib/manifests/gradle';
+import { readTag } from '@/lib/manifests/xml-tag';
+import { createDeclarationBudget, textFits, type DeclarationBudget } from '@/lib/scan/work-budget';
 
 export interface MavenDependency {
   groupId: string;
@@ -23,28 +25,54 @@ function isGradlePath(path: string): boolean {
 }
 
 /**
+ * The bodies of the `<tag>...</tag>` sections of `xml`, in order and without
+ * overlap: each runs from an opening tag to the first closing tag after it, and
+ * the search goes on after that closing tag. An opening tag with no closing tag
+ * after it ends the list (no later opening tag has one either). This is what
+ * `/<tag>([\s\S]*?)<\/tag>/g` finds, without trying every opening tag against
+ * the rest of the text when closing tags are missing, which takes quadratic time.
+ */
+function* sectionBodies(xml: string, tag: string): Generator<string> {
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  let from = 0;
+  for (;;) {
+    const start = xml.indexOf(open, from);
+    if (start === -1) return;
+    const bodyStart = start + open.length;
+    const end = xml.indexOf(close, bodyStart);
+    if (end === -1) return;
+    yield xml.slice(bodyStart, end);
+    from = end + close.length;
+  }
+}
+
+/**
  * Parse every `<dependency>` block in the given XML fragment into coordinates +
  * an optional version. A version that is absent or a `${...}` property
  * reference is returned as null (unresolved). Used for both the regular
- * `<dependencies>` and the `<dependencyManagement>` section.
+ * `<dependencies>` and the `<dependencyManagement>` section. `budget` counts
+ * the blocks of one file; the rest of the fragment is not read once it is spent.
  */
-function parseDependencyBlocks(xml: string): RawMavenDep[] {
+function parseDependencyBlocks(xml: string, budget: DeclarationBudget): RawMavenDep[] {
   const deps: RawMavenDep[] = [];
-  const depBlockRegex = /<dependency>([\s\S]*?)<\/dependency>/g;
 
-  let match: RegExpExecArray | null;
-  while ((match = depBlockRegex.exec(xml)) !== null) {
-    const block = match[1];
+  for (const block of sectionBodies(xml, 'dependency')) {
+    if (!budget.take()) break;
 
-    const groupIdMatch = /<groupId>\s*(.*?)\s*<\/groupId>/.exec(block);
-    const artifactIdMatch = /<artifactId>\s*(.*?)\s*<\/artifactId>/.exec(block);
-    if (!groupIdMatch || !artifactIdMatch) continue;
+    const groupId = readTag(block, 'groupId');
+    const artifactId = readTag(block, 'artifactId');
+    if (groupId === null || artifactId === null) continue;
 
-    const versionMatch = /<version>\s*(.*?)\s*<\/version>/.exec(block);
+    const versionText = readTag(block, 'version');
     // Skip property references like ${project.version} — treat as unresolved.
-    const version = versionMatch && !versionMatch[1].startsWith('${') ? versionMatch[1] : null;
+    const version = versionText !== null && !versionText.startsWith('${') ? versionText : null;
 
-    deps.push({ groupId: groupIdMatch[1], artifactId: artifactIdMatch[1], version });
+    // A block with an over-long coordinate or version is left out, and noted.
+    if (!textFits('java', 'name', groupId) || !textFits('java', 'name', artifactId)) continue;
+    if (!textFits('java', 'constraint', version)) continue;
+
+    deps.push({ groupId, artifactId, version });
   }
 
   return deps;
@@ -55,13 +83,11 @@ function parseDependencyBlocks(xml: string): RawMavenDep[] {
  * section in a pom. These are the versions a parent pom manages on behalf of its
  * reactor children, which omit `<version>` in their own `<dependency>` blocks.
  */
-function parseDependencyManagement(pomXml: string): Map<string, string> {
+function parseDependencyManagement(pomXml: string, budget: DeclarationBudget): Map<string, string> {
   const managed = new Map<string, string>();
-  const dmRegex = /<dependencyManagement>([\s\S]*?)<\/dependencyManagement>/g;
 
-  let dm: RegExpExecArray | null;
-  while ((dm = dmRegex.exec(pomXml)) !== null) {
-    for (const dep of parseDependencyBlocks(dm[1])) {
+  for (const section of sectionBodies(pomXml, 'dependencyManagement')) {
+    for (const dep of parseDependencyBlocks(section, budget)) {
       if (dep.version === null) continue;
       const key = `${dep.groupId}:${dep.artifactId}`;
       if (!managed.has(key)) managed.set(key, dep.version);
@@ -75,10 +101,23 @@ function parseDependencyManagement(pomXml: string): Map<string, string> {
  * Remove the `<dependencyManagement>` sections so their entries are read only as
  * a version source, not counted as actual dependencies (they are declarations,
  * and would otherwise surface BOM imports and managed-but-unused artifacts as
- * installed deps).
+ * installed deps). An unclosed opening tag stays, with everything after it.
  */
 function stripDependencyManagement(pomXml: string): string {
-  return pomXml.replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g, '');
+  const open = '<dependencyManagement>';
+  const close = '</dependencyManagement>';
+  const kept: string[] = [];
+  let from = 0;
+  for (;;) {
+    const start = pomXml.indexOf(open, from);
+    if (start === -1) break;
+    const end = pomXml.indexOf(close, start + open.length);
+    if (end === -1) break;
+    kept.push(pomXml.slice(from, start));
+    from = end + close.length;
+  }
+  kept.push(pomXml.slice(from));
+  return kept.join('');
 }
 
 /**
@@ -103,13 +142,17 @@ export async function collectJavaDeps(
   manifestPaths: string[] = [],
 ): Promise<MavenDependency[]> {
   const paths = manifestPaths.length > 0 ? manifestPaths : DEFAULT_PATHS;
-  const contents = await fetchManifestContents(octokit, owner, repo, paths);
+  const contents = await fetchManifestContents(octokit, owner, repo, paths, 'java');
 
   // Pass 1: aggregate dependencyManagement versions across the whole reactor.
+  // The declarations of one pom count once, over both passes.
+  const budgets = new Map<string, DeclarationBudget>();
   const managed = new Map<string, string>();
   for (const { path, content } of contents) {
     if (isGradlePath(path)) continue;
-    for (const [key, version] of parseDependencyManagement(content)) {
+    const budget = createDeclarationBudget('java');
+    budgets.set(path, budget);
+    for (const [key, version] of parseDependencyManagement(content, budget)) {
       if (!managed.has(key)) managed.set(key, version);
     }
   }
@@ -120,7 +163,7 @@ export async function collectJavaDeps(
   for (const { path, content } of contents) {
     const raws = isGradlePath(path)
       ? parseGradleDependencies(content)
-      : parseDependencyBlocks(stripDependencyManagement(content));
+      : parseDependencyBlocks(stripDependencyManagement(content), budgets.get(path)!);
     for (const raw of raws) {
       const key = `${raw.groupId}:${raw.artifactId}`;
       const version = raw.version ?? managed.get(key) ?? null;

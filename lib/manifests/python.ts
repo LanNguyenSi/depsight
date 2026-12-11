@@ -1,4 +1,5 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
+import { createDeclarationBudget, textFits } from '@/lib/scan/work-budget';
 
 export interface ParsedPyDep {
   name: string;
@@ -22,15 +23,18 @@ export function normalizePythonPackageName(name: string): string {
 // ---- Python lockfile version comparison -------------------------------------
 
 // Simple numeric version comparison. Lockfile versions are exact (no range
-// operators), so a triple-integer comparison is correct.
-function pyVersionIsLower(a: string, b: string): boolean {
-  const parse = (s: string): [number, number, number] => {
-    const m = s.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
-    if (!m) return [0, 0, 0];
-    return [Number(m[1] ?? 0), Number(m[2] ?? 0), Number(m[3] ?? 0)];
-  };
-  const pa = parse(a);
-  const pb = parse(b);
+// operators), so a triple-integer comparison is correct. A version is read into
+// its triple once, when its block is read; comparing the texts read both again
+// for every block of the same package.
+type PyVersionTriple = [number, number, number];
+
+function pyVersionTriple(version: string): PyVersionTriple {
+  const m = version.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1] ?? 0), Number(m[2] ?? 0), Number(m[3] ?? 0)];
+}
+
+function pyTripleIsLower(pa: PyVersionTriple, pb: PyVersionTriple): boolean {
   for (let i = 0; i < 3; i++) {
     if (pa[i] !== pb[i]) return pa[i] < pb[i];
   }
@@ -83,22 +87,30 @@ export function discoverPythonLockfilePaths(manifestPaths: string[]): string[] {
  * `lib/manifest-discovery.ts` for that drop-on-disagreement rule and the
  * `ambiguous` last-resort fallback this parser does not participate in.)
  *
+ * A block whose name or version is over the text limits (`textFits`) counts as
+ * not there, and the scan is noted as degraded.
+ *
  * Pure function — exported for testing.
  */
 export function parsePythonLockfileContents(contentsList: string[]): Map<string, string> {
   const resolved = new Map<string, string>();
+  const triples = new Map<string, PyVersionTriple>();
 
   const updateIfLower = (name: string, version: string): void => {
+    if (!textFits('python', 'name', name) || !textFits('python', 'version', version)) return;
     if (!/\d/.test(version)) return; // skip non-concrete placeholders
     const normalized = normalizePythonPackageName(name);
-    const existing = resolved.get(normalized);
-    if (!existing || pyVersionIsLower(version, existing)) {
+    const triple = pyVersionTriple(version);
+    const existing = triples.get(normalized);
+    if (!existing || pyTripleIsLower(triple, existing)) {
       resolved.set(normalized, version);
+      triples.set(normalized, triple);
     }
   };
 
   for (const content of contentsList) {
     const lines = content.split('\n');
+    const budget = createDeclarationBudget('python');
     let inBlock = false;
     let blockName: string | null = null;
     let blockVersion: string | null = null;
@@ -110,6 +122,13 @@ export function parsePythonLockfileContents(contentsList: string[]): Map<string,
         // Commit the previous block if it has both required fields
         if (inBlock && blockName !== null && blockVersion !== null) {
           updateIfLower(blockName, blockVersion);
+        }
+        // The block that would start past the budget is not read, nor is the rest.
+        if (!budget.take()) {
+          inBlock = false;
+          blockName = null;
+          blockVersion = null;
+          break;
         }
         // Start a new block
         inBlock = true;
@@ -165,7 +184,7 @@ export async function fetchPythonLockfileResolutions(
   manifestPaths: string[],
 ): Promise<Map<string, string>> {
   const lockPaths = discoverPythonLockfilePaths(manifestPaths);
-  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths);
+  const fetched = await fetchManifestContents(octokit, owner, repo, lockPaths, 'python');
   if (fetched.length === 0) return new Map<string, string>();
   return parsePythonLockfileContents(fetched.map((f) => f.content));
 }
@@ -181,15 +200,24 @@ const DEFAULT_PATHS = ['pyproject.toml', 'requirements.txt'];
 export function parsePyprojectToml(content: string): ParsedPyDep[] {
   const deps: ParsedPyDep[] = [];
 
-  // Find the [project] section's dependencies array
-  const depsBlockMatch = /\bdependencies\s*=\s*\[([^\]]*)\]/s.exec(content);
-  if (!depsBlockMatch) return deps;
+  // Find the [project] section's dependencies array: the first `dependencies = [`
+  // and the first `]` after it. When that `[` has no `]` after it, no later
+  // one has either, so the file has no array to read. (A single regex for the
+  // whole array tries every `dependencies = [` against the rest of the file,
+  // which takes time quadratic in their number.)
+  const open = /\bdependencies\s*=\s*\[/.exec(content);
+  if (!open) return deps;
+  const start = open.index + open[0].length;
+  const end = content.indexOf(']', start);
+  if (end === -1) return deps;
 
-  const block = depsBlockMatch[1];
+  const block = content.slice(start, end);
+  const budget = createDeclarationBudget('python');
   // Extract each quoted string from the array
   const entryPattern = /["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = entryPattern.exec(block)) !== null) {
+    if (!budget.take()) break;
     const raw = match[1].trim();
     parseDependencySpec(raw, deps);
   }
@@ -203,15 +231,86 @@ export function parsePyprojectToml(content: string): ParsedPyDep[] {
  */
 export function parseRequirementsTxt(content: string): ParsedPyDep[] {
   const deps: ParsedPyDep[] = [];
+  const budget = createDeclarationBudget('python');
 
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
     // Skip comments, empty lines, and options
     if (!line || line.startsWith('#') || line.startsWith('-')) continue;
+    if (!budget.take()) break;
     parseDependencySpec(line, deps);
   }
 
   return deps;
+}
+
+function isLineTerminator(c: string): boolean {
+  return c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
+}
+
+/**
+ * `spec.replace(/\[.*?\]/, '')`: remove the first `[` that has a `]` after it on
+ * the same line, up to that `]`. One pass: the regex tries every `[` against
+ * the rest of the line, which takes time quadratic in a run of them.
+ */
+function removeFirstBracketPair(spec: string): string {
+  let open = -1;
+  for (let i = 0; i < spec.length; i++) {
+    const c = spec[i];
+    if (c === '[') {
+      if (open === -1) open = i;
+    } else if (c === ']') {
+      if (open !== -1) return spec.slice(0, open) + spec.slice(i + 1);
+    } else if (isLineTerminator(c)) {
+      open = -1;
+    }
+  }
+  return spec;
+}
+
+const NAME_RUN = /[a-zA-Z0-9_.-]+/y;
+const SPACE_RUN = /\s*/y;
+const OPERATOR_RUN = /[><=!~]+/y;
+
+/**
+ * `/^([a-zA-Z0-9_.-]+)\s*(?:[><=!~]+)\s*(.+)$/.exec(spec)` as `[name, rest]`, or
+ * null: a name, optional whitespace, a run of operator characters, optional
+ * whitespace, and a rest that is not empty and holds no line terminator.
+ * Greedy first; when the rest would be empty the whitespace and then the
+ * operators give characters back, as the regex does. Each part is one run of a
+ * single character class, so the time is linear; the regex backtracks through
+ * all splits of the operators and whitespace when a line terminator follows,
+ * which takes quadratic time.
+ */
+function splitNameAndVersion(spec: string): [string, string] | null {
+  NAME_RUN.lastIndex = 0;
+  const name = NAME_RUN.exec(spec);
+  if (!name) return null;
+  SPACE_RUN.lastIndex = name[0].length;
+  const afterName = SPACE_RUN.exec(spec)![0].length + name[0].length;
+  OPERATOR_RUN.lastIndex = afterName;
+  const operators = OPERATOR_RUN.exec(spec);
+  if (!operators) return null;
+  const operatorsEnd = afterName + operators[0].length;
+  SPACE_RUN.lastIndex = operatorsEnd;
+  const spaceEnd = operatorsEnd + SPACE_RUN.exec(spec)![0].length;
+  const lastTerminator = Math.max(
+    spec.lastIndexOf('\n'),
+    spec.lastIndexOf('\r'),
+    spec.lastIndexOf('\u2028'),
+    spec.lastIndexOf('\u2029'),
+  );
+  // The rest starts at the end of the whitespace, or one character earlier
+  // when that leaves it empty; it must start after the last line terminator.
+  const last = spec.length - 1;
+  let restStart = Math.min(spaceEnd, last);
+  if (restStart < operatorsEnd) {
+    // Nothing follows the operators: give one operator character back (it
+    // needs another one in the run to give).
+    restStart = operators[0].length > 1 ? operatorsEnd - 1 : -1;
+  }
+  if (restStart === -1 || restStart <= lastTerminator) return null;
+  return [name[0], spec.slice(restStart)];
 }
 
 /**
@@ -221,22 +320,27 @@ export function parseRequirementsTxt(content: string): ParsedPyDep[] {
 function parseDependencySpec(spec: string, deps: ParsedPyDep[]): void {
   // Remove extras like [security] and environment markers like ; python_version >= "3.8"
   const withoutMarkers = spec.split(';')[0].trim();
-  const withoutExtras = withoutMarkers.replace(/\[.*?\]/, '');
+  const withoutExtras = removeFirstBracketPair(withoutMarkers);
 
   // Split on version operators: ==, >=, <=, ~=, !=, >, <
-  const splitMatch = /^([a-zA-Z0-9_.-]+)\s*(?:[><=!~]+)\s*(.+)$/.exec(withoutExtras);
+  const splitMatch = splitNameAndVersion(withoutExtras);
   if (splitMatch) {
-    const name = splitMatch[1].trim();
+    const name = splitMatch[0].trim();
     // Take only the first version if there are multiple constraints (e.g. ">=1.0,<2.0")
-    const versionPart = splitMatch[2].split(',')[0].trim();
-    deps.push({ name, version: versionPart });
+    const versionPart = splitMatch[1].split(',')[0].trim();
+    if (declarationFits(name, versionPart)) deps.push({ name, version: versionPart });
   } else {
     // No version specifier
     const name = withoutExtras.trim();
-    if (name) {
+    if (name && declarationFits(name, '')) {
       deps.push({ name, version: '' });
     }
   }
+}
+
+/** A declaration with an over-long name or version text is left out, and noted. */
+function declarationFits(name: string, version: string): boolean {
+  return textFits('python', 'name', name) && textFits('python', 'constraint', version);
 }
 
 function dirOf(path: string): string {
@@ -257,8 +361,10 @@ interface DirManifests {
  * This mirrors the legacy single-manifest precedence: a module that ships both
  * a pyproject.toml and a pip-freeze-style requirements.txt is not double-counted
  * with the full transitive tree. Other Python manifest types (setup.py, Pipfile)
- * have no parser and are skipped, as before. Deduped by package name with
- * first-seen (root-first) wins.
+ * have no parser and are not fetched, and a requirements.txt is fetched only
+ * for a directory whose pyproject.toml is missing, unread or declares nothing:
+ * a file no parser reads takes nothing from the content budget of the scan.
+ * Deduped by package name with first-seen (root-first) wins.
  *
  * Version collapse: if two modules pin the same package at different versions,
  * the first-seen spec is kept and the others dropped. Per-module version
@@ -271,40 +377,52 @@ export async function collectPythonDeps(
   manifestPaths: string[] = [],
 ): Promise<ParsedPyDep[]> {
   const paths = manifestPaths.length > 0 ? manifestPaths : DEFAULT_PATHS;
-  const contents = await fetchManifestContents(octokit, owner, repo, paths);
+  const baseOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+  const pyprojectPaths = paths.filter((path) => baseOf(path) === 'pyproject.toml');
+  const requirementsPaths = paths.filter((path) => baseOf(path) === 'requirements.txt');
 
-  // Group manifests by directory, remembering each directory's first
-  // appearance so the union stays root-first.
+  // Every pyproject.toml first: what it declares decides whether the
+  // requirements.txt beside it is read at all.
   const byDir = new Map<string, DirManifests>();
-  const dirOrder: string[] = [];
-  for (const { path, content } of contents) {
-    const base = path.split('/').pop()?.toLowerCase() ?? '';
-    if (base !== 'pyproject.toml' && base !== 'requirements.txt') continue; // setup.py / Pipfile: no parser
-
-    const dir = dirOf(path);
+  const entryOf = (dir: string): DirManifests => {
     let entry = byDir.get(dir);
     if (!entry) {
       entry = {};
       byDir.set(dir, entry);
-      dirOrder.push(dir);
     }
-    if (base === 'pyproject.toml') {
-      if (entry.pyproject === undefined) entry.pyproject = content;
-    } else if (entry.requirements === undefined) {
-      entry.requirements = content;
-    }
+    return entry;
+  };
+  const parsedByDir = new Map<string, ParsedPyDep[]>();
+  for (const { path, content } of await fetchManifestContents(octokit, owner, repo, pyprojectPaths, 'python')) {
+    const dir = dirOf(path);
+    const entry = entryOf(dir);
+    if (entry.pyproject !== undefined) continue;
+    entry.pyproject = content;
+    parsedByDir.set(dir, parsePyprojectToml(content));
   }
 
+  // Fall back to requirements.txt only when pyproject is absent or declares
+  // no dependencies (legacy precedence, applied per directory).
+  const fallbackPaths = requirementsPaths.filter((path) => (parsedByDir.get(dirOf(path)) ?? []).length === 0);
+  for (const { path, content } of await fetchManifestContents(octokit, owner, repo, fallbackPaths, 'python')) {
+    const dir = dirOf(path);
+    const entry = entryOf(dir);
+    if (entry.requirements !== undefined) continue;
+    entry.requirements = content;
+    parsedByDir.set(dir, parseRequirementsTxt(content));
+  }
+
+  // Union in the order the directories first appear in the manifest list, so
+  // the union stays root-first.
   const byName = new Map<string, ParsedPyDep>();
-  for (const dir of dirOrder) {
-    const { pyproject, requirements } = byDir.get(dir)!;
-    let parsed = pyproject !== undefined ? parsePyprojectToml(pyproject) : [];
-    // Fall back to requirements.txt only when pyproject is absent or declares
-    // no dependencies (legacy precedence, applied per directory).
-    if (parsed.length === 0 && requirements !== undefined) {
-      parsed = parseRequirementsTxt(requirements);
-    }
-    for (const dep of parsed) {
+  const done = new Set<string>();
+  for (const path of paths) {
+    const base = baseOf(path);
+    if (base !== 'pyproject.toml' && base !== 'requirements.txt') continue;
+    const dir = dirOf(path);
+    if (done.has(dir)) continue;
+    done.add(dir);
+    for (const dep of parsedByDir.get(dir) ?? []) {
       if (!byName.has(dep.name)) byName.set(dep.name, dep);
     }
   }

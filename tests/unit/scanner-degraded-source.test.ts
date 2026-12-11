@@ -725,3 +725,70 @@ describe('dependency entry limit', () => {
     else expect(scanner === 'license' ? store.names.licenseResult : store.names.dependency).toEqual(kept);
   });
 });
+
+// The input budgets of one scan (lib/scan/work-budget.ts): a file over its byte
+// limit is not parsed, and a file with more than 20,000 declarations is read up
+// to the 20,000th. Both leave entries out of the result, so the scanner must not
+// look fixed: no success time, a stored scan that says so, and a reason with the
+// ecosystem and the limit but no repository text.
+describe('input budgets', () => {
+  function setQuietFetch() {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: { body?: string }) => {
+        const url = String(input);
+        if (url.includes('api.osv.dev/v1/querybatch')) {
+          const { queries } = JSON.parse(init!.body!) as { queries: unknown[] };
+          return jsonResponse({ results: queries.map(() => ({})) });
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+    vi.stubGlobal('setTimeout', (fn: () => void) => {
+      queueMicrotask(fn);
+      return 0;
+    });
+  }
+  const MIB = 1_048_576;
+
+  const OVER_BYTES = ENTRY_REPOS.flatMap((repo) => SCANNERS.map((scanner) => ({ repo, scanner })));
+
+  it.each(OVER_BYTES)('$repo.eco file of 1 MiB + 1 byte: the $scanner scanner reads nothing from it and is degraded', async ({ repo, scanner }) => {
+    seedHealthyAtT1();
+    const [path, text] = Object.entries(repo.files(3))[0];
+    const files = { [path]: text + ' '.repeat(MIB + 1 - Buffer.byteLength(text)) };
+    setGitHub({ tree: { paths: Object.keys(files) }, files });
+    setQuietFetch();
+
+    await runners[scanner]();
+
+    const reason = `${repo.eco} files over the size limit: a file over ${MIB} bytes was not read`;
+    expectDegraded(scanner, reason);
+    expect(store.scans).toHaveLength(1);
+    expect(store.scans[0].status).toBe('COMPLETED');
+    expect(store.scans[0].degradedReason).toBe(reason);
+    expect(store.rows.advisory + store.rows.licenseResult + store.rows.dependency).toBe(0);
+  });
+
+  // The license and dependency-age scanners read composer.json through their own
+  // collector (`collectPhpDeps`), the CVE scan through the one that resolves
+  // locks; each applies the limit to its own read of the file.
+  const OVER_DECLARATIONS = [ENTRY_REPOS[0], ENTRY_REPOS[5]].flatMap((repo) => SCANNERS.map((scanner) => ({ repo, scanner })));
+
+  it.each(OVER_DECLARATIONS)('$repo.eco with 20,001 declarations: the $scanner scanner is degraded and stores the entries it kept', async ({ repo, scanner }) => {
+    seedHealthyAtT1();
+    const files = repo.files(20_001);
+    setGitHub({ tree: { paths: Object.keys(files) }, files });
+    setQuietFetch();
+
+    await runners[scanner]();
+
+    const reason = `${repo.eco} declarations over the file limit: the first 20000 declarations of a file were read, the rest was not`;
+    expectDegraded(scanner, reason);
+    expect(store.scans[0].degradedReason).toContain(reason);
+    if (scanner !== 'cve') {
+      const stored = scanner === 'license' ? store.names.licenseResult : store.names.dependency;
+      expect(stored).toHaveLength(5000);
+    }
+  }, 60_000);
+});

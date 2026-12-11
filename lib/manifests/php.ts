@@ -1,5 +1,12 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
 import { isNothingThere, noteDegraded } from '@/lib/scan/degraded';
+import {
+  MAX_COMPOSER_LOCK_BYTES,
+  admitFileContent,
+  capFileDeclarations,
+  createDeclarationBudget,
+  textFits,
+} from '@/lib/scan/work-budget';
 
 export interface ComposerDep {
   name: string;
@@ -7,6 +14,24 @@ export interface ComposerDep {
 }
 
 const DEFAULT_PATHS = ['composer.json'];
+
+/**
+ * The `require` entries of a parsed composer.json that may leave the parser,
+ * each constraint as text. An entry with an over-long name or constraint, or
+ * with an array or object in place of the constraint, is left out and noted
+ * (`textFits`); `String` of a nested array takes its depth times its length and
+ * overflows the stack on a deep one. A number or boolean in place of a
+ * constraint is read as its text, as before. php and ext-* are skipped.
+ */
+function requireEntries(require: object): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const [name, constraint] of capFileDeclarations('php', Object.entries(require))) {
+    if (name === 'php' || name.startsWith('ext-')) continue;
+    if (!textFits('php', 'name', name) || !textFits('php', 'constraint', constraint)) continue;
+    out.push([name, String(constraint)]);
+  }
+  return out;
+}
 
 /**
  * Parse composer.json to extract production dependencies.
@@ -25,12 +50,9 @@ export function parseComposerJson(content: string): ComposerDep[] {
   const require = parsed.require as Record<string, string> | undefined;
   if (!require || typeof require !== 'object') return deps;
 
-  for (const [name, version] of Object.entries(require)) {
-    // Skip PHP itself and extensions
-    if (name === 'php' || name.startsWith('ext-')) continue;
-
+  for (const [name, version] of requireEntries(require)) {
     // Clean version constraint: strip ^, ~, >=, etc. to get base version
-    const cleanVersion = String(version).replace(/^[^0-9]*/, '').split(',')[0].trim();
+    const cleanVersion = version.replace(/^[^0-9]*/, '').split(',')[0].trim();
     deps.push({ name, version: cleanVersion });
   }
 
@@ -49,7 +71,7 @@ export async function collectPhpDeps(
   manifestPaths: string[] = [],
 ): Promise<ComposerDep[]> {
   const paths = manifestPaths.length > 0 ? manifestPaths : DEFAULT_PATHS;
-  const contents = await fetchManifestContents(octokit, owner, repo, paths);
+  const contents = await fetchManifestContents(octokit, owner, repo, paths, 'php');
 
   const byName = new Map<string, ComposerDep>();
   for (const { content } of contents) {
@@ -77,7 +99,11 @@ export async function collectPhpDeps(
  * names). The caller drops those.
  */
 export function composerConstraintFloor(constraint: string): string {
-  const alternative = (constraint.split(/\s*\|\|?\s*/)[0] ?? '')
+  // The first alternative is what comes before the first `|`; whitespace in
+  // front of it goes with `trim`. (A split on `\s*\|\|?\s*` does the same
+  // work in time quadratic in a run of whitespace.)
+  const firstBar = constraint.indexOf('|');
+  const alternative = (firstBar === -1 ? constraint : constraint.slice(0, firstBar))
     .trim()
     .replace(/@[A-Za-z]+/g, '')
     .replace(/(>=|<=|!=|==|[<>=^~])\s+/g, '$1');
@@ -104,9 +130,7 @@ function parseComposerRequire(content: string): Array<[string, string]> {
     const parsed = JSON.parse(content) as { require?: unknown };
     const req = parsed.require;
     if (!req || typeof req !== 'object') return [];
-    return Object.entries(req as Record<string, unknown>)
-      .filter(([name]) => name !== 'php' && !name.startsWith('ext-'))
-      .map(([name, constraint]) => [name, String(constraint)]);
+    return requireEntries(req);
   } catch {
     return [];
   }
@@ -118,6 +142,12 @@ function parseComposerRequire(content: string): Array<[string, string]> {
  * lock easily is; the raw type is served up to 100 MB. A missing file is
  * skipped; any other failure is reported as an unreadable file, like
  * `fetchManifestContents` does.
+ *
+ * A lock over `MAX_COMPOSER_LOCK_BYTES` is dropped as it arrives. The others
+ * are taken into the content budget of the scan in the order of `paths`, after
+ * their batch has arrived: which lock still fits never depends on which one
+ * GitHub answered first. The raw type has no size to ask for first, so a batch
+ * is kept small: up to four bodies are in flight at once.
  */
 async function fetchComposerLocks(
   octokit: Octokit,
@@ -126,10 +156,11 @@ async function fetchComposerLocks(
   paths: string[],
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const BATCH_SIZE = 10; // bound concurrency to avoid secondary rate limits
+  const BATCH_SIZE = 4;
+  type Body = { bytes: number; text: () => string };
   for (let i = 0; i < paths.length; i += BATCH_SIZE) {
-    await Promise.all(
-      paths.slice(i, i + BATCH_SIZE).map(async (path) => {
+    const bodies = await Promise.all(
+      paths.slice(i, i + BATCH_SIZE).map(async (path): Promise<Body | null> => {
         try {
           const resp = await octokit.rest.repos.getContent({
             owner,
@@ -138,16 +169,32 @@ async function fetchComposerLocks(
             mediaType: { format: 'raw' },
           });
           const data = resp.data as unknown;
-          if (typeof data === 'string') out.set(path, data);
-          else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+          let body: Body | null = null;
+          if (typeof data === 'string') {
+            body = { bytes: Buffer.byteLength(data, 'utf8'), text: () => data };
+          } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
             // A raw response can arrive as bytes (an ArrayBuffer or a Buffer/Uint8Array).
-            out.set(path, new TextDecoder('utf-8').decode(data));
+            body = { bytes: data.byteLength, text: () => new TextDecoder('utf-8').decode(data) };
           }
+          // The size is checked before the text is decoded or kept, so a file
+          // over the limit is never turned into a string. This call only notes
+          // and refuses: nothing is counted for a file over its own limit.
+          if (body !== null && body.bytes > MAX_COMPOSER_LOCK_BYTES) {
+            admitFileContent('php', body.bytes, MAX_COMPOSER_LOCK_BYTES);
+            return null;
+          }
+          return body;
         } catch (err) {
           if (!isNothingThere(err)) noteDegraded('GitHub file read', err);
+          return null;
         }
       }),
     );
+    bodies.forEach((body, at) => {
+      if (body !== null && admitFileContent('php', body.bytes, MAX_COMPOSER_LOCK_BYTES)) {
+        out.set(paths[i + at], body.text());
+      }
+    });
   }
   return out;
 }
@@ -155,8 +202,10 @@ async function fetchComposerLocks(
 /**
  * Parse a composer.lock into `name -> installed version` over `packages` and
  * `packages-dev`. A leading `v` is dropped; a branch version (`dev-main`,
- * `1.x-dev`) is not an installed release and is skipped. Throws when the
- * content is not a JSON object, so the caller can report the lock as unread.
+ * `1.x-dev`) is not an installed release and is skipped. A package whose name
+ * or version is over the text limits (`textFits`) counts as not locked, and the
+ * scan is noted as degraded. Throws when the content is not a JSON object, so
+ * the caller can report the lock as unread.
  */
 export function parseComposerLock(content: string): Map<string, string> {
   const parsed = JSON.parse(content) as unknown;
@@ -165,11 +214,14 @@ export function parseComposerLock(content: string): Map<string, string> {
   }
   const out = new Map<string, string>();
   const lock = parsed as Record<string, unknown>;
+  const budget = createDeclarationBudget('php');
   for (const key of ['packages', 'packages-dev']) {
     const list = lock[key];
     if (!Array.isArray(list)) continue;
     for (const entry of list as Array<{ name?: unknown; version?: unknown }>) {
+      if (!budget.take()) return out;
       if (typeof entry?.name !== 'string' || typeof entry.version !== 'string') continue;
+      if (!textFits('php', 'name', entry.name) || !textFits('php', 'version', entry.version)) continue;
       const version = entry.version.replace(/^v/i, '');
       if (!/^\d/.test(version) || /(^|[-.])dev$/i.test(version)) continue;
       if (!out.has(entry.name)) out.set(entry.name, version);
@@ -191,6 +243,11 @@ export function parseComposerLock(content: string): Map<string, string> {
  * reads the sibling of every composer.json. Entries are deduped by name and
  * version for locked ones and by name (first seen, root first) for floors. A directory holding only a
  * composer.lock is not a manifest and is not read.
+ *
+ * The manifests are read and counted first, then the locks of the manifests
+ * that were read. Each lock is fetched, counted and parsed once, however many
+ * composer.json name it (two spellings of the file name in one directory share
+ * one lock), and the packages only it lists are added once.
  */
 export async function collectPhpDepsResolved(
   octokit: Octokit,
@@ -203,48 +260,74 @@ export async function collectPhpDepsResolved(
   const lockPathOf = (p: string) => p.replace(/composer\.json$/i, 'composer.lock');
   const observed =
     observedLockPaths == null ? null : new Set(observedLockPaths.map((p) => p.toLowerCase()));
-  const lockPaths = paths
-    .map(lockPathOf)
-    .filter((p) => observed == null || observed.has(p.toLowerCase()));
-  const [manifests, lockByPath] = await Promise.all([
-    fetchManifestContents(octokit, owner, repo, paths),
-    fetchComposerLocks(octokit, owner, repo, lockPaths),
-  ]);
+  const manifests = await fetchManifestContents(octokit, owner, repo, paths, 'php');
+  const lockPaths = new Set(
+    manifests.map(({ path }) => lockPathOf(path)).filter((p) => observed == null || observed.has(p.toLowerCase())),
+  );
+  const lockByPath = await fetchComposerLocks(octokit, owner, repo, [...lockPaths]);
 
-  const seen = new Set<string>();
-  const out: ComposerDep[] = [];
-  const add = (key: string, dep: ComposerDep) => {
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(dep);
+  // Each lock is parsed once, on the first manifest that names it.
+  const parsedLocks = new Map<string, Map<string, string> | null>();
+  const lockAt = (lockPath: string): Map<string, string> | null => {
+    let locked = parsedLocks.get(lockPath);
+    if (locked === undefined) {
+      locked = null;
+      const lockContent = lockByPath.get(lockPath);
+      if (lockContent) {
+        try {
+          locked = parseComposerLock(lockContent);
+        } catch {
+          // Malformed lock: skipped like a malformed npm lockfile, the floors
+          // stand. Not a degraded source, a rescan cannot clear it.
+        }
+      }
+      parsedLocks.set(lockPath, locked);
+    }
+    return locked;
   };
 
-  for (const { path, content } of manifests) {
-    let locked: Map<string, string> | null = null;
-    const lockContent = lockByPath.get(lockPathOf(path));
-    if (lockContent) {
-      try {
-        locked = parseComposerLock(lockContent);
-      } catch {
-        // Malformed lock: skipped like a malformed npm lockfile, the floors
-        // stand. Not a degraded source, a rescan cannot clear it.
-      }
+  // Seen locked entries by name and version, seen floors by name. Lookups by
+  // the texts themselves: a joined key per entry would build and hash a new
+  // text for every entry of every manifest.
+  const seenLocked = new Map<string, Set<string>>();
+  const seenFloor = new Set<string>();
+  const out: ComposerDep[] = [];
+  const addLocked = (name: string, version: string) => {
+    let versions = seenLocked.get(name);
+    if (versions === undefined) {
+      versions = new Set();
+      seenLocked.set(name, versions);
     }
+    if (versions.has(version)) return;
+    versions.add(version);
+    out.push({ name, version });
+  };
+  // Locks whose own packages are in `out` already: a second manifest beside
+  // the same lock would add nothing (what it lists itself is added just below).
+  const listed = new Set<string>();
+
+  for (const { path, content } of manifests) {
+    const lockPath = lockPathOf(path);
+    const locked = lockAt(lockPath);
 
     const direct = new Set<string>();
     for (const [name, constraint] of parseComposerRequire(content)) {
       direct.add(name);
       const lockedVersion = locked?.get(name);
       if (lockedVersion) {
-        add(`lock:${name}@${lockedVersion}`, { name, version: lockedVersion });
+        addLocked(name, lockedVersion);
         continue;
       }
       const floor = composerConstraintFloor(constraint);
-      if (floor) add(`floor:${name}`, { name, version: floor });
+      if (floor && !seenFloor.has(name)) {
+        seenFloor.add(name);
+        out.push({ name, version: floor });
+      }
     }
-    if (locked) {
+    if (locked && !listed.has(lockPath)) {
+      listed.add(lockPath);
       for (const [name, version] of locked) {
-        if (!direct.has(name)) add(`lock:${name}@${version}`, { name, version });
+        if (!direct.has(name)) addLocked(name, version);
       }
     }
   }

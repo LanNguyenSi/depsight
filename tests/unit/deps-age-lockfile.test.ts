@@ -452,6 +452,12 @@ describe('deps report: a declaration outside dependencies and devDependencies ke
     expect(await viteRow(beside({ bundledDependencies: ['vite'] }))).toEqual([floorRow]);
   });
 
+  it('a `bundleDependencies` list that names the package past the declaration limit of the file: the floor', async () => {
+    // The names past 20,000 are not read; what is left of the manifest proves nothing.
+    const cut = [...Array.from({ length: 20_000 }, (_, i) => `b${i}`), 'vite'];
+    expect(await viteRow(beside({ bundleDependencies: cut }))).toEqual([floorRow]);
+  });
+
   it('a peer that `peerDependenciesMeta` marks optional, locked at 7.3.6: the floor (optional or not)', async () => {
     const b = { peerDependencies: { vite: '^7.3.6' }, peerDependenciesMeta: { vite: { optional: true } } };
     expect(await viteRow(beside(b))).toEqual([floorRow]);

@@ -9,6 +9,7 @@ vi.mock('@/lib/github', () => ({
   createGitHubClient: () => fakeOctokit,
 }));
 
+import { trackDegraded } from '@/lib/scan/degraded';
 import {
   selectManifestPaths,
   selectLockfilePaths,
@@ -580,6 +581,7 @@ describe('fetchManifestContents', () => {
       'o',
       'r',
       ['a.txt', 'gone.txt', 'b.txt'],
+      'npm',
     );
     // Order follows the input (root-first), regardless of resolution timing, so
     // a downstream first-seen-wins dedup is deterministic.
@@ -587,6 +589,55 @@ describe('fetchManifestContents', () => {
       { path: 'a.txt', content: 'A' },
       { path: 'b.txt', content: 'B' },
     ]);
+  });
+
+  // The byte limits at the intake: a file over its limit is not decoded or
+  // returned (not cut either: a cut file would read as a complete shorter
+  // one), and the scan's content budget is charged in path order, so which
+  // file a full budget turns away does not depend on which answer came first.
+  describe('byte limits', () => {
+    const MIB = 1_048_576;
+    const serve = (files: Record<string, string>) =>
+      getContent.mockImplementation(({ path }: { path: string }) =>
+        path in files
+          ? Promise.resolve({ data: { content: Buffer.from(files[path]).toString('base64') } })
+          : Promise.reject(new Error('404')),
+      );
+    const readIn = (paths: string[]) =>
+      trackDegraded(() => fetchManifestContents(fakeOctokit as unknown as Octokit, 'o', 'r', paths, 'go'));
+
+    it.each([
+      { what: 'exactly the file limit', size: MIB, kept: true },
+      { what: 'one byte over the file limit', size: MIB + 1, kept: false },
+    ])('a file of $what: kept is $kept', async ({ size, kept }) => {
+      serve({ 'a.txt': 'x'.repeat(size) });
+      const { value: result, degraded } = await readIn(['a.txt']);
+      expect(result.map((c) => c.path)).toEqual(kept ? ['a.txt'] : []);
+      expect(degraded).toBe(kept ? null : `go files over the size limit: a file over ${MIB} bytes was not read`);
+    });
+
+    it('counts bytes by their UTF-8 length, not by characters', async () => {
+      // 600,000 two-byte characters are 1.2 MB of file for 600,000 characters of text.
+      serve({ 'a.txt': '\u00e9'.repeat(600_000) });
+      const { value: result, degraded } = await readIn(['a.txt']);
+      expect(result).toEqual([]);
+      expect(degraded).toContain('go files over the size limit');
+    });
+
+    it('the scan budget admits exactly 16 MiB over its files and turns away the first byte past it', async () => {
+      const files: Record<string, string> = {};
+      const paths: string[] = [];
+      for (let i = 0; i < 16; i++) {
+        paths.push(`m${i}/a.txt`);
+        files[`m${i}/a.txt`] = 'x'.repeat(MIB);
+      }
+      paths.push('over/a.txt');
+      files['over/a.txt'] = 'y';
+      serve(files);
+      const { value: result, degraded } = await readIn(paths);
+      expect(result.map((c) => c.path)).toEqual(paths.slice(0, 16));
+      expect(degraded).toBe('go files over the scan size limit: a file past 16777216 bytes of content in the scan was not read');
+    });
   });
 });
 

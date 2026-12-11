@@ -24,8 +24,21 @@ const MAX_REASONS = 5;
 interface Tracker {
   reasons: string[];
   omitted: number;
+  /** Bytes of manifest and lockfile content the run has taken in so far (`chargeScanContent`). */
+  contentBytes: number;
   /** Memoized whole-repository check: at most one probe per tracking scope. */
   repoCheck?: Promise<void>;
+  /** Declarations the parsers of the run have read so far (`grantScanDeclarations`). */
+  declarations?: number;
+  /** Steps of pairwise work the run has left (`scanWorkSteps`). */
+  work?: WorkSteps;
+  /** Paths of the `*.lock` files in the git tree, when the walk saw all of it (`rememberTreeLockPaths`). */
+  treeLockPaths?: ReadonlySet<string>;
+}
+
+/** A count of steps that the code spending them decrements in place. */
+export interface WorkSteps {
+  remaining: number;
 }
 
 const storage = new AsyncLocalStorage<Tracker>();
@@ -69,6 +82,61 @@ export function noteDegraded(source: string, detail: unknown): void {
 }
 
 /**
+ * Take `bytes` of repository file content into the run's content budget.
+ * False, with nothing charged, when that would take the run past `limit` bytes
+ * in all; the caller then does not read the file. Always true outside a
+ * tracking scope, which has no run to count for (the per-file limit of the
+ * caller still applies there).
+ */
+export function chargeScanContent(bytes: number, limit: number): boolean {
+  const tracker = storage.getStore();
+  if (!tracker) return true;
+  if (tracker.contentBytes + bytes > limit) return false;
+  tracker.contentBytes += bytes;
+  return true;
+}
+
+/**
+ * Take up to `count` declarations into the run's count, which never passes
+ * `limit`: returns how many of them the run still had room for. All of them
+ * outside a tracking scope, which has no run to count for.
+ */
+export function grantScanDeclarations(count: number, limit: number): number {
+  const tracker = storage.getStore();
+  if (!tracker) return count;
+  const taken = tracker.declarations ?? 0;
+  const granted = Math.min(count, limit - taken);
+  tracker.declarations = taken + granted;
+  return granted;
+}
+
+/**
+ * The step counter of the run, created with `initial` steps on the first call.
+ * Outside a tracking scope every call returns a new counter, so a caller there
+ * is still bounded, per call instead of per run.
+ */
+export function scanWorkSteps(initial: number): WorkSteps {
+  const tracker = storage.getStore();
+  if (!tracker) return { remaining: initial };
+  tracker.work ??= { remaining: initial };
+  return tracker.work;
+}
+
+/**
+ * Keep the paths of the lock files a complete git tree walk saw, for readers
+ * that would otherwise probe every directory for one. No-op outside a scope.
+ */
+export function rememberTreeLockPaths(paths: ReadonlySet<string>): void {
+  const tracker = storage.getStore();
+  if (tracker) tracker.treeLockPaths = paths;
+}
+
+/** The paths kept by `rememberTreeLockPaths`, or null when the run has no complete tree walk. */
+export function knownTreeLockPaths(): ReadonlySet<string> | null {
+  return storage.getStore()?.treeLockPaths ?? null;
+}
+
+/**
  * A 404 on the git tree or the root listing is ambiguous: the repository may
  * exist and simply have nothing there, or it may be gone (or invisible to the
  * token) so that every read answers 404. `probe` reads the repository itself
@@ -97,7 +165,7 @@ export async function confirmRepositoryReadable(probe: () => Promise<unknown>): 
  * line naming the unreadable sources.
  */
 export async function trackDegraded<T>(fn: () => Promise<T>): Promise<{ value: T; degraded: string | null }> {
-  const tracker: Tracker = { reasons: [], omitted: 0 };
+  const tracker: Tracker = { reasons: [], omitted: 0, contentBytes: 0 };
   const value = await storage.run(tracker, fn);
   if (tracker.reasons.length === 0) return { value, degraded: null };
   const more = tracker.omitted > 0 ? `; +${tracker.omitted} more` : '';

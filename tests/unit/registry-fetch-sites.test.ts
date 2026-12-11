@@ -466,3 +466,37 @@ for (const site of SITES) {
     });
   });
 }
+
+// The licence name `scanJavaLicenses` reads out of the pom Maven Central
+// answers with: of the first `<licenses>` block, the first `<name>` after the
+// first `<license>` whose text holds no line break, when a `</license>` follows.
+describe('license/java.ts: the licence name of a pom', () => {
+  const inLicenses = (body: string) => `<project><licenses>${body}</licenses></project>`;
+  const POMS: Array<{ what: string; pom: string; license: string }> = [
+    { what: 'a name with whitespace and line breaks around it', pom: inLicenses('<license>\n  <name>\n    Apache-2.0  \n  </name>\n</license>'), license: 'Apache-2.0' },
+    { what: 'the first of two licenses', pom: inLicenses('<license><name>MIT</name></license><license><name>BSD-3-Clause</name></license>'), license: 'MIT' },
+    { what: 'a name broken over two lines, then a whole one', pom: inLicenses('<license><name>The\nLicense</name></license><license><name>ISC</name></license>'), license: 'ISC' },
+    { what: 'a name before the first license tag', pom: inLicenses('<name>project</name><license><name>MIT</name></license>'), license: 'MIT' },
+    { what: 'a name with no closing license tag after it', pom: inLicenses('<license><name>MIT</name>'), license: 'UNKNOWN' },
+    { what: 'a license without a name', pom: inLicenses('<license><url>https://example.org</url></license>'), license: 'UNKNOWN' },
+    { what: 'a license after the first licenses block only', pom: `${inLicenses('')}${inLicenses('<license><name>MIT</name></license>')}`, license: 'UNKNOWN' },
+    { what: 'no licenses block', pom: '<project><name>lib</name></project>', license: 'UNKNOWN' },
+    { what: 'an empty name', pom: inLicenses('<license><name> </name></license>'), license: '' },
+    // A regular expression took seconds for 4,000 of these spaces and for
+    // 30,000 characters of these tags; the cap of a pom is 1 MiB.
+    { what: 'a name followed by 500,000 spaces and no closing tag', pom: inLicenses(`<license><name>${' '.repeat(500_000)}`), license: 'UNKNOWN' },
+    { what: '60,000 opening license and name tags', pom: inLicenses('<license><name>'.repeat(60_000)), license: 'UNKNOWN' },
+    { what: '30,000 names broken over two lines', pom: inLicenses(`<license>${'<name>a\nb</name>'.repeat(30_000)}</license>`), license: 'UNKNOWN' },
+  ];
+
+  it.each(POMS)('$what: $license', async ({ pom, license }) => {
+    javaSeed();
+    stubFetch(() => new Response(pom));
+    const started = performance.now();
+    const [entry] = licenses(await scanJavaLicenses('t', 'o', 'r', ['pom.xml']));
+    const took = performance.now() - started;
+
+    expect(entry.license).toBe(license);
+    expect(took).toBeLessThan(2_000);
+  });
+});

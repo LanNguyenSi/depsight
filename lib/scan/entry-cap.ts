@@ -65,8 +65,9 @@ export const MAX_NPM_SPEC_CHARS = 300_000;
 // or object in the place of a name, a version or a spec is left out there and
 // never turned into text, which for nested arrays costs their depth times their
 // length. What a limit turns away is missing from the result, and the scan is
-// noted as degraded with the limit, never with the text. Other ecosystems have
-// no such limits.
+// noted as degraded with the limit, never with the text. The other ecosystems
+// have limits of their own for names, versions and constraints (`textFits` in
+// `work-budget.ts`), not for object keys.
 
 /** A package name: npm publishes none over 214 characters. A longer one is skipped. */
 export const MAX_NPM_NAME_CHARS = 214;
