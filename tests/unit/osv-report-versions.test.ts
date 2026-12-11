@@ -348,7 +348,7 @@ describe('collectNpmReportVersions: the report does not pay for the entry list o
     const files = {
       'package.json': pkg({
         name: 'app',
-        dependencies: { dup: Array.from({ length: 5000 }, (_, i) => `^${i + 20}.1.1`).join('||') },
+        dependencies: { dup: Array.from({ length: 1500 }, (_, i) => `^${i + 20}.1.1`).join('||') },
       }),
       'package-lock.json': v3(copies),
     };

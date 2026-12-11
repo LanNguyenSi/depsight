@@ -47,9 +47,17 @@ import { fetchOsvAdvisories, osvScanTargets } from '@/lib/cve/osv';
 import type { EcosystemInfo } from '@/lib/ecosystem';
 import { detectEcosystem } from '@/lib/manifest-discovery';
 import { trackDegraded } from '@/lib/scan/degraded';
-import { MAX_NPM_RANGE_COMPARATORS, MAX_NPM_SPEC_CHARS } from '@/lib/scan/entry-cap';
-import { loadRepo, v3, type Scenario } from './helpers/npm-repo-fixture';
+import {
+  MAX_NPM_JSON_KEY_CHARS,
+  MAX_NPM_NAME_CHARS,
+  MAX_NPM_RANGE_COMPARATORS,
+  MAX_NPM_SPEC_CHARS,
+  MAX_NPM_SPEC_TEXT_CHARS,
+  MAX_NPM_VERSION_CHARS,
+} from '@/lib/scan/entry-cap';
+import { loadRepo, v1, v3, yarn, type Scenario } from './helpers/npm-repo-fixture';
 import { ENTRY_REPOS } from './helpers/entry-cap-repos';
+import { countLongKeyOps } from './helpers/long-key-ops';
 import { countSemverWork } from './helpers/semver-work';
 import { WORKSPACE_SCENARIOS } from './helpers/npm-workspace-scenarios';
 
@@ -642,12 +650,13 @@ describe('npm resolution: the work of reading declared ranges', () => {
   };
   const aliases = (specs: string[]) => Object.fromEntries(specs.map((spec, i) => [`a${i}`, `npm:dup@${spec}`]));
   const ranges = (n: number) => Array.from({ length: n }, (_, i) => `>=1.1999.${i + 1}`);
-  /** `n` alternatives of two comparators each that no copy satisfies; the lowest admits 20.1.1. */
+  /** `n` alternatives of two comparators each that no copy satisfies; the lowest admits 20.1.1. 1500 of them stay under the length limit of one spec. */
   const chain = (n: number) => Array.from({ length: n }, (_, i) => `^${i + 20}.1.1`).join('||');
   const app = (dependencies: Record<string, string>, extra: object = {}) =>
     JSON.stringify({ name: 'app', version: '1.0.0', dependencies, ...extra });
   const RANGES_NOTE = 'npm range checks: comparator budget used up, remaining ranges counted as not satisfied';
   const SPECS_NOTE = 'npm dependency specs: character budget used up, remaining ranges not read';
+  const SPEC_LENGTH_NOTE = `npm dependency specs: over ${MAX_NPM_SPEC_TEXT_CHARS} characters, not read`;
 
   async function scanCounting(files: Record<string, string>) {
     const osv = stubOsv();
@@ -675,29 +684,29 @@ describe('npm resolution: the work of reading declared ranges', () => {
     },
     {
       name: 'a check is charged the comparators of its range: one range can use up the budget',
-      files: { 'package.json': app({ dup: chain(5000) }), 'package-lock.json': v3(copies) },
+      files: { 'package.json': app({ dup: chain(1500) }), 'package-lock.json': v3(copies) },
       degraded: RANGES_NOTE,
       maxComparators: MAX_NPM_RANGE_COMPARATORS,
-      maxParsedChars: 2 * chain(5000).length,
+      maxParsedChars: 2 * chain(1500).length,
       queries: COPIES + 1,
     },
     {
       name: 'a long range kept against 1000 further declarations of the name is parsed once, without a lockfile',
-      files: { 'package.json': app({ dup: chain(2000), ...aliases(Array(1000).fill('^90000.0.0')) }) },
+      files: { 'package.json': app({ dup: chain(1500), ...aliases(Array(1000).fill('^90000.0.0')) }) },
       degraded: null,
       maxComparators: 50_000,
-      maxParsedChars: 2 * chain(2000).length,
+      maxParsedChars: 2 * chain(1500).length,
       queries: 2,
     },
     {
       name: 'a long override is checked against the entries of its name within the same budget',
       files: {
-        'package.json': app({ dup: '^1.0.0' }, { overrides: { dup: `${chain(5000)}||^1.0.0` } }),
+        'package.json': app({ dup: '^1.0.0' }, { overrides: { dup: `${chain(1500)}||^1.0.0` } }),
         'package-lock.json': v3({ 'node_modules/dup': '1.0.0', ...copies }),
       },
       degraded: RANGES_NOTE,
       maxComparators: MAX_NPM_RANGE_COMPARATORS,
-      maxParsedChars: 3 * chain(5000).length,
+      maxParsedChars: 3 * chain(1500).length,
       queries: COPIES,
     },
     {
@@ -783,32 +792,284 @@ describe('npm resolution: the work of reading declared ranges', () => {
     expect(queried).not.toContain(`dup@1.1999.${checkable}`);
   }, 60_000);
 
-  it('a spec past the character budget is not parsed: its copies are queried, no floor is dropped, the scan is degraded', async () => {
-    const unread = chain(MAX_NPM_SPEC_CHARS / 8);
-    const project = (big: string, version: string) => ({
-      manifest: app({ big, vite: '^7.3.5' }),
-      lock: v3({ 'node_modules/big': version, 'node_modules/vite': version.replace(/^1/, '7') }),
-    });
-    const repo = (big: string) => {
-      const a = project(big, '1.5.0');
-      const b = project(big, '1.6.0');
-      return {
-        'a/package.json': a.manifest,
-        'a/package-lock.json': a.lock,
-        'b/package.json': b.manifest,
-        'b/package-lock.json': b.lock,
-      };
-    };
-    expect(unread.length).toBeGreaterThan(MAX_NPM_SPEC_CHARS);
+  // Two projects whose lockfiles install vite 7.5.0 and 7.6.0: the floor 7.3.5 of
+  // the declared range is a baseline entry that both lockfiles prove is installed
+  // nowhere, so it is dropped unless a row gives a reason to keep it. `a` takes
+  // the row's further declarations, manifest fields and lockfile entries.
+  const viteRepo = (a: { deps?: Record<string, string>; extra?: object; lock?: Record<string, string> } = {}) => ({
+    'a/package.json': app({ ...a.deps, vite: '^7.3.5' }, a.extra),
+    'a/package-lock.json': v3({ ...a.lock, 'node_modules/vite': '7.5.0' }),
+    'b/package.json': app({ vite: '^7.3.5' }),
+    'b/package-lock.json': v3({ 'node_modules/vite': '7.6.0' }),
+  });
+  /** A range of exactly `length` characters that admits 0.0.<i> and up. */
+  const padded = (i: number, length: number) => `>=0.0.${i}`.padEnd(length);
+  /** Declarations `f<i>` whose distinct range texts add up to exactly `chars` characters, none over the limit of one spec. */
+  const filling = (chars: number) => {
+    const lengths = Array<number>(Math.floor(chars / MAX_NPM_SPEC_TEXT_CHARS)).fill(MAX_NPM_SPEC_TEXT_CHARS);
+    if (chars % MAX_NPM_SPEC_TEXT_CHARS > 0) lengths.push(chars % MAX_NPM_SPEC_TEXT_CHARS);
+    return Object.fromEntries(lengths.map((length, i) => [`f${i}`, padded(i, length)]));
+  };
+  /** The lockfile entries that install every one of `deps` at 1.0.0. */
+  const installing = (deps: Record<string, string>) =>
+    Object.fromEntries(Object.keys(deps).map((key) => [`node_modules/${key}`, '1.0.0']));
+  // 2999 comparators that only the last recorded copy of `dup` satisfies, here
+  // the one the project itself installs: the 1999 checks before it use up the
+  // comparator budget.
+  const lastCopyOnly = `${chain(1499)}||>=1.1999.1`;
+  const copiesTopLast = {
+    ...Object.fromEntries(Object.entries(copies).slice(0, -1)),
+    'node_modules/dup': '1.1999.100000',
+  };
+  // The longest key the resolution may build: a name, a separator and a spec, each at its limit.
+  const LONGEST_KEY = MAX_NPM_NAME_CHARS + 1 + MAX_NPM_SPEC_TEXT_CHARS;
+  // 3000 comparators that vite 7.5.0 satisfies: more than a used-up budget has left.
+  const viteOverride = { overrides: { vite: `${chain(1499)}||^7.0.0` } };
 
-    // Control: with a spec that is no range, both lockfiles prove the vite floor is installed nowhere.
-    const control = await scanCounting(repo('latest'));
-    expect(control.degraded).toBeNull();
-    expect(control.queried.sort()).toEqual(['big@1.5.0', 'big@1.6.0', 'vite@7.5.0', 'vite@7.6.0']);
+  it.each([
+    { name: 'the floor both lockfiles prove uninstalled is dropped', a: {}, floorKept: false, degraded: null, queried: [] },
+    {
+      name: 'a range only loose mode reads (1.2.3beta), satisfied by the lockfile, leaves the floor droppable',
+      a: { deps: { early: '1.2.3beta' }, lock: { 'node_modules/early': '1.2.3-beta' } },
+      floorKept: false,
+      degraded: null,
+      queried: ['early@1.2.3-beta'],
+    },
+    {
+      name: 'a range only loose mode reads, not satisfied by the lockfile, keeps the floor',
+      a: { deps: { early: '1.2.3beta' }, lock: { 'node_modules/early': '1.2.4' } },
+      floorKept: true,
+      degraded: null,
+      queried: ['early@1.2.4'],
+    },
+    {
+      name: 'an override checked within the comparator budget leaves the floor droppable',
+      a: { deps: { dup: '>=1.1999.1' }, extra: viteOverride, lock: copiesTopLast },
+      floorKept: false,
+      degraded: null,
+      queried: ['dup@1.1999.100000'],
+    },
+    {
+      name: 'an override reached after the comparator budget is used up keeps the floor',
+      a: { deps: { dup: lastCopyOnly }, extra: viteOverride, lock: copiesTopLast },
+      floorKept: true,
+      degraded: RANGES_NOTE,
+      queried: ['dup@1.1999.100000'],
+    },
+    {
+      name: 'past the character budget no floor is dropped, and what the lockfile installs for an optional and a peer dependency is still queried',
+      a: {
+        deps: filling(MAX_NPM_SPEC_CHARS),
+        extra: { optionalDependencies: { opt: '^1.0.0' }, peerDependencies: { peer: '^2.0.0' } },
+        // The lockfile lists every declaration, so only the unread specs keep the floor.
+        lock: { ...installing(filling(MAX_NPM_SPEC_CHARS)), 'node_modules/opt': '1.4.0', 'node_modules/peer': '2.3.0' },
+      },
+      floorKept: true,
+      degraded: SPECS_NOTE,
+      queried: ['f0@1.0.0', 'opt@1.4.0', 'peer@2.3.0'],
+    },
+    {
+      name: 'a spec of exactly the length limit is read: its range is satisfied, the floor is dropped',
+      a: { deps: { big: padded(1, MAX_NPM_SPEC_TEXT_CHARS) }, lock: { 'node_modules/big': '1.5.0' } },
+      floorKept: false,
+      degraded: null,
+      queried: ['big@1.5.0'],
+    },
+    {
+      name: 'a spec one character over the length limit is not read: the installed version is queried, no floor is dropped',
+      a: {
+        deps: { big: padded(1, MAX_NPM_SPEC_TEXT_CHARS + 1) },
+        extra: { optionalDependencies: { opt: padded(2, LONGEST_KEY + 1) } },
+        lock: { 'node_modules/big': '1.5.0', 'node_modules/opt': '1.4.0' },
+      },
+      floorKept: true,
+      degraded: SPEC_LENGTH_NOTE,
+      queried: ['big@1.5.0', 'opt@1.4.0'],
+    },
+    {
+      name: 'a declaration left out for its over-long name keeps the floor: the lockfile is not checked against it',
+      a: { deps: { ['n'.repeat(MAX_NPM_NAME_CHARS + 1)]: '^1.0.0' } },
+      floorKept: true,
+      degraded: `npm package names: over ${MAX_NPM_NAME_CHARS} characters, skipped`,
+      queried: [],
+    },
+  ])('$name', async ({ a, floorKept, degraded, queried }) => {
+    const scanned = await countLongKeyOps(LONGEST_KEY, () => scanCounting(viteRepo(a)));
 
-    const scanned = await scanCounting(repo(unread));
-    expect(scanned.degraded).toBe(SPECS_NOTE);
-    expect(scanned.parsedChars).toBeLessThan(1_000);
-    expect(scanned.queried.sort()).toEqual(['big@1.5.0', 'big@1.6.0', 'vite@7.3.5', 'vite@7.5.0', 'vite@7.6.0']);
+    expect(scanned.result.degraded).toBe(degraded);
+    expect(scanned.result.queried).toEqual(expect.arrayContaining(['vite@7.5.0', 'vite@7.6.0', ...queried]));
+    expect(scanned.result.queried.includes('vite@7.3.5')).toBe(floorKept);
+    expect(scanned.result.parsedChars).toBeLessThanOrEqual(MAX_NPM_SPEC_CHARS);
+    // An unread spec is no Map or Set key, asked for or stored.
+    expect(scanned.longKeyOps).toBe(0);
   }, 60_000);
+});
+
+describe('npm resolution: the length limits of names, versions, object keys and lockfile text', () => {
+  // A name, version or key of exactly `length` characters. One character over a
+  // limit is skipped (a name, a version) or makes its file unreadable (an object
+  // key, any text of a lockfile); exactly at the limit it is read like any other.
+  const name = (length: number) => 'n'.repeat(length);
+  const version = (length: number) => '1.5.0+'.padEnd(length, 'a');
+  // Longer than any key the resolution may build (a name, a separator and a spec at their limits).
+  const FAR_OVER = MAX_NPM_NAME_CHARS + 1 + MAX_NPM_SPEC_TEXT_CHARS + 1;
+  const location = (length: number) => `${'d/'.repeat(length)}node_modules/dep`.slice(-length);
+  const app = (o: object) => JSON.stringify({ name: 'app', version: '1.0.0', ...o });
+  const dep = { dependencies: { dep: '^1.0.0' } };
+  const NAMES_NOTE = `npm package names: over ${MAX_NPM_NAME_CHARS} characters, skipped`;
+  const VERSIONS_NOTE = `npm versions: over ${MAX_NPM_VERSION_CHARS} characters, skipped`;
+  const KEYS_NOTE = `npm files: an object key over ${MAX_NPM_JSON_KEY_CHARS} characters, file not read`;
+  const LOCK_TEXT_NOTE = `npm lockfiles: a text over ${MAX_NPM_SPEC_TEXT_CHARS} characters, file not read`;
+
+  it.each([
+    {
+      kind: 'a declared package name',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({ 'package.json': app({ dependencies: { [name(n)]: '^1.0.0', dep: '^1.0.0' } }) }),
+      atLimit: [`${name(MAX_NPM_NAME_CHARS)}@1.0.0`, 'dep@1.0.0'],
+      over: ['dep@1.0.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'the target of an npm: alias',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({ 'package.json': app({ dependencies: { a: `npm:${name(n)}@^1.0.0`, dep: '^1.0.0' } }) }),
+      atLimit: [`${name(MAX_NPM_NAME_CHARS)}@1.0.0`, 'dep@1.0.0'],
+      over: ['dep@1.0.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'the name of the manifest itself',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({ 'package.json': JSON.stringify({ name: name(n), ...dep }) }),
+      atLimit: ['dep@1.0.0'],
+      over: ['dep@1.0.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'a bundled name',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({ 'package.json': app({ ...dep, bundleDependencies: [name(n)] }) }),
+      atLimit: ['dep@1.0.0'],
+      over: ['dep@1.0.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'an overridden name',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({ 'package.json': app({ ...dep, overrides: { [name(n)]: '^1.0.0' } }) }),
+      atLimit: ['dep@1.0.0'],
+      over: ['dep@1.0.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'a package-lock.json entry named by its key',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({
+        'package.json': app(dep),
+        'package-lock.json': v3({ 'node_modules/dep': '1.5.0', [`node_modules/${name(n)}`]: '1.0.0' }),
+      }),
+      atLimit: ['dep@1.5.0'],
+      over: ['dep@1.5.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'a package-lock.json entry named by its name field',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({
+        'package.json': app(dep),
+        'package-lock.json': v3({ 'node_modules/dep': '1.5.0', 'node_modules/a': { name: name(n), version: '1.0.0' } }),
+      }),
+      atLimit: ['dep@1.5.0'],
+      over: ['dep@1.5.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'a lockfileVersion 1 entry',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({
+        'package.json': app(dep),
+        'package-lock.json': v1({ dep: '1.5.0', [name(n)]: '1.0.0' }),
+      }),
+      atLimit: ['dep@1.5.0'],
+      over: ['dep@1.5.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'a yarn.lock entry',
+      limit: MAX_NPM_NAME_CHARS,
+      files: (n: number) => ({
+        'package.json': app(dep),
+        'yarn.lock': yarn([['dep@^1.0.0', '1.5.0'], [`${name(n)}@^1.0.0`, '1.0.0']]),
+      }),
+      atLimit: ['dep@1.5.0'],
+      over: ['dep@1.5.0'],
+      note: NAMES_NOTE,
+    },
+    {
+      kind: 'a package-lock.json version',
+      limit: MAX_NPM_VERSION_CHARS,
+      files: (n: number) => ({
+        'package.json': app(dep),
+        'package-lock.json': v3({ 'node_modules/dep': version(n) }),
+      }),
+      atLimit: [`dep@${version(MAX_NPM_VERSION_CHARS)}`],
+      // The entry is skipped, so the declared floor stands in for it.
+      over: ['dep@1.0.0'],
+      note: VERSIONS_NOTE,
+    },
+    {
+      kind: 'a yarn.lock version',
+      limit: MAX_NPM_VERSION_CHARS,
+      files: (n: number) => ({ 'package.json': app(dep), 'yarn.lock': yarn([['dep@^1.0.0', version(n)]]) }),
+      atLimit: [`dep@${version(MAX_NPM_VERSION_CHARS)}`],
+      over: ['dep@1.0.0'],
+      note: VERSIONS_NOTE,
+    },
+    {
+      kind: 'an object key of a package.json',
+      limit: MAX_NPM_JSON_KEY_CHARS,
+      files: (n: number) => ({ 'package.json': app({ ...dep, scripts: { [name(n)]: 'true' } }) }),
+      atLimit: ['dep@1.0.0'],
+      // The manifest is unreadable: nothing it declares is queried.
+      over: [],
+      note: KEYS_NOTE,
+    },
+    {
+      kind: 'an install location of a package-lock.json',
+      limit: MAX_NPM_JSON_KEY_CHARS,
+      files: (n: number) => ({ 'package.json': app(dep), 'package-lock.json': v3({ [location(n)]: '1.5.0' }) }),
+      atLimit: ['dep@1.5.0'],
+      // The lockfile is unreadable: the declared floor stands in for it.
+      over: ['dep@1.0.0'],
+      note: KEYS_NOTE,
+    },
+    {
+      kind: 'a text of a package-lock.json that is no key',
+      limit: MAX_NPM_SPEC_TEXT_CHARS,
+      files: (n: number) => ({
+        'package.json': app(dep),
+        'package-lock.json': v3({ 'node_modules/dep': { version: '1.5.0', resolved: name(n) } }),
+      }),
+      atLimit: ['dep@1.5.0'],
+      over: ['dep@1.0.0'],
+      note: LOCK_TEXT_NOTE,
+    },
+  ])('$kind: read at the limit, turned away one character over it', async ({ limit, files, atLimit, over, note }) => {
+    const osv = stubOsv();
+    const queried = () => osv.queries.splice(0).map((q) => `${q.name}@${q.version}`).sort();
+
+    const read = await scan({ files: files(limit) });
+    expect(read.degraded).toBeNull();
+    expect(queried()).toEqual([...atLimit].sort());
+
+    const turnedAway = await scan({ files: files(limit + 1) });
+    expect(turnedAway.degraded).toBe(note);
+    expect(queried()).toEqual([...over].sort());
+
+    // Far over every limit the text is no Map or Set key anywhere, asked for or stored.
+    const farOver = await countLongKeyOps(FAR_OVER - 1, () => scan({ files: files(FAR_OVER) }));
+    expect(farOver.result.degraded).not.toBeNull();
+    expect(farOver.longKeyOps).toBe(0);
+  });
 });

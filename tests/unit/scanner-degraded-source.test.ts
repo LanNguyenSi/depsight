@@ -679,4 +679,37 @@ describe('dependency entry limit', () => {
     if (scanner === 'cve') expect(fetched.osvQueries()).toBe(5000);
     else expect(rowsOf(scanner)).toBe(5000);
   }, 60_000);
+
+  // The length limits of npm text, pinned as literals like the entry limit. All
+  // three scanners read package.json through the same reader, so each of them
+  // leaves the entry or the file out and counts as degraded, with the limit
+  // but no repository text in the reason.
+  const PAST_A_LIMIT = [
+    {
+      what: 'a package name of 215 characters',
+      manifest: { name: 'app', dependencies: { dep: '1.0.0', ['n'.repeat(215)]: '1.0.0' } },
+      reason: 'npm package names: over 214 characters, skipped',
+      kept: ['dep'],
+    },
+    {
+      what: 'an object key of 4097 characters',
+      manifest: { name: 'app', dependencies: { dep: '1.0.0' }, scripts: { ['k'.repeat(4097)]: 'true' } },
+      reason: 'npm files: an object key over 4096 characters, file not read',
+      kept: [],
+    },
+  ].flatMap((row) => SCANNERS.map((scanner) => ({ ...row, scanner })));
+
+  it.each(PAST_A_LIMIT)('npm with $what: the $scanner scanner leaves it out and is degraded', async ({ manifest, reason, kept, scanner }) => {
+    seedHealthyAtT1();
+    const files = { 'package.json': JSON.stringify(manifest) };
+    setGitHub({ tree: { paths: Object.keys(files) }, files });
+    const fetched = setCountingFetch();
+
+    await runners[scanner]();
+
+    expectDegraded(scanner, reason);
+    expect(store.scans[0].degradedReason).toBe(reason);
+    if (scanner === 'cve') expect(fetched.osvQueries()).toBe(kept.length);
+    else expect(scanner === 'license' ? store.names.licenseResult : store.names.dependency).toEqual(kept);
+  });
 });

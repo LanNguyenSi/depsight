@@ -388,7 +388,7 @@ interface DepEntry {
  * exact version, else null. A digit-free spec (`*`, `x`, `latest`,
  * `workspace:*`) is excluded on purpose: `semver.validRange` would accept `*`
  * and `minVersion` would wrongly resolve it to `0.0.0`. `specs` is the scan's
- * spec reader, so the text is parsed once per scan.
+ * spec reader, so the text is parsed once per scan (in strict mode, as here).
  */
 export function manifestFloor(versionSpec: string, specs: NpmSpecReader = new NpmSpecReader()): string | null {
   const floor = versionSpec.replace(/^[^0-9]*/, '');
@@ -517,7 +517,7 @@ export function repoWideNpmEntries(
   // Declarations of one name times the versions the lockfiles record for that
   // name is a product of two sizes the repository controls (aliases of one
   // package against a lockfile listing many copies), and each check costs as
-  // much as its range is long. So a spec is parsed once (`specs`), each name's
+  // much as its range is long. So a spec is parsed once per mode (`specs`), each name's
   // versions are read and parsed once, a (name, range) pair is handled once (its
   // pushes are deduped by `push`, so a repeat adds nothing), a name's observed
   // copies are pushed once, and the checks that remain share the reader's

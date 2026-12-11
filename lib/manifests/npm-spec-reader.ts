@@ -7,10 +7,12 @@
 // times a second size the repository controls. A reader parses each distinct
 // spec text once per mode (strict, loose) and hands out the parsed range, so
 // what is left to bound is the total of parsed characters and the number of
-// comparators tested, both in the unit that costs time.
+// comparators tested, both in the unit that costs time. A text over
+// `MAX_NPM_SPEC_TEXT_CHARS` is turned away before anything looks it up (see
+// `lib/scan/entry-cap.ts` for why the length of a key matters).
 import semver from 'semver';
 import { noteDegraded } from '@/lib/scan/degraded';
-import { MAX_NPM_RANGE_COMPARATORS, MAX_NPM_SPEC_CHARS } from '@/lib/scan/entry-cap';
+import { MAX_NPM_RANGE_COMPARATORS, MAX_NPM_SPEC_CHARS, MAX_NPM_SPEC_TEXT_CHARS } from '@/lib/scan/entry-cap';
 
 /** One spec text, read in one mode. The same object for every read of the same text. */
 export interface ReadSpec {
@@ -18,18 +20,20 @@ export interface ReadSpec {
   readonly range: semver.Range | null;
   /** Comparators over all `||` alternatives: the work of testing one version. */
   readonly comparators: number;
-  /** The character budget did not cover the text, so nothing is known about it. */
+  /** The text is over the length limit or past the character budget, so nothing is known about it. */
   readonly unread: boolean;
 }
 
 const NO_RANGE: Omit<ReadSpec, 'unread'> = { range: null, comparators: 0 };
+const UNREAD: ReadSpec = { ...NO_RANGE, unread: true };
 
 /**
  * Reads npm dependency specs for one scan step. Create one per scan and pass it
  * along; nothing is shared between scans. Results equal `semver.validRange`,
- * `semver.minVersion` and `semver.satisfies` on the same text and mode. Past a
- * budget a spec is `unread` or a check is undecided, and the surrounding scan is
- * noted as degraded (once per budget).
+ * `semver.minVersion` and `semver.satisfies` on the same text and mode. A spec
+ * over the length limit or past the character budget is `unread`, a check past
+ * the comparator budget is undecided, and the surrounding scan is noted as
+ * degraded (once per limit).
  */
 export class NpmSpecReader {
   private readonly strict = new Map<string, ReadSpec>();
@@ -38,6 +42,8 @@ export class NpmSpecReader {
   private charsLeft = MAX_NPM_SPEC_CHARS;
   private comparatorsLeft = MAX_NPM_RANGE_COMPARATORS;
   private specsUnread = false;
+  private overlongNoted = false;
+  private budgetNoted = false;
   private checksSkipped = false;
 
   /** Was some spec left unread? Then no proof that rests on reading every spec holds. */
@@ -46,15 +52,25 @@ export class NpmSpecReader {
   }
 
   read(spec: string, loose = false): ReadSpec {
+    // Before the lookup: an over-long text must not become a key, not even one asked for.
+    if (spec.length > MAX_NPM_SPEC_TEXT_CHARS) {
+      if (!this.overlongNoted) {
+        this.overlongNoted = true;
+        noteDegraded('npm dependency specs', `over ${MAX_NPM_SPEC_TEXT_CHARS} characters, not read`);
+      }
+      this.specsUnread = true;
+      return UNREAD;
+    }
     const known = loose ? this.loose : this.strict;
     const cached = known.get(spec);
     if (cached !== undefined) return cached;
     if (spec.length > this.charsLeft) {
-      if (!this.specsUnread) {
-        this.specsUnread = true;
+      if (!this.budgetNoted) {
+        this.budgetNoted = true;
         noteDegraded('npm dependency specs', 'character budget used up, remaining ranges not read');
       }
-      return { ...NO_RANGE, unread: true };
+      this.specsUnread = true;
+      return UNREAD;
     }
     this.charsLeft -= spec.length;
     let result: ReadSpec;

@@ -2,7 +2,7 @@ import semver from 'semver';
 import { createGitHubClient } from '@/lib/github';
 import { collectNpmReportVersions, type NpmReportVersion } from '@/lib/cve/osv';
 import { noteDegraded } from '@/lib/scan/degraded';
-import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { capDependencyEntries, MAX_NPM_VERSION_CHARS } from '@/lib/scan/entry-cap';
 import { NpmSpecReader } from '@/lib/manifests/npm-spec-reader';
 import { readBodyCapped } from '@/lib/pr/webhook-security';
 import { getEcosystemLabel, type Ecosystem } from '@/lib/ecosystem';
@@ -206,9 +206,14 @@ export async function analyzeDepAge(
           // lockfiles prove when the row is raised, else the manifest floor
           // (leading range operator stripped).
           const cleanInstalled = reportedVersion(versionSpec, reportVersions.get(name));
-          const isDeprecated = isDeprecatedVersion(data, cleanInstalled);
-          const installedPublishedAt = data.time?.[cleanInstalled]
-            ? new Date(data.time[cleanInstalled])
+          // The row as a key of the packument's `versions` and `time` maps. A
+          // floor strip can be as long as its spec and a property read interns
+          // its key; no version is longer than semver allows, so a longer text
+          // is in neither map and is not looked up.
+          const installedKey = cleanInstalled.length <= MAX_NPM_VERSION_CHARS ? cleanInstalled : null;
+          const isDeprecated = installedKey !== null && isDeprecatedVersion(data, installedKey);
+          const installedPublishedAt = installedKey !== null && data.time?.[installedKey]
+            ? new Date(data.time[installedKey])
             : null;
 
           // Get publish date for latest version

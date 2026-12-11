@@ -1,0 +1,96 @@
+// Where the text of npm files enters the scanners: the length limits of
+// `lib/scan/entry-cap.ts`, applied before a repository string can become a key.
+//
+// Names and versions are checked where a reader takes them from a file, an
+// over-long spec inside `NpmSpecReader`, and object keys here, on the raw text,
+// because `JSON.parse` interns every key it reads: by the time a parsed file
+// could be filtered, the cost of long keys is already paid. A lockfile is held
+// to the same pass for its values: no reader of it has to ask how long a
+// `name`, a `resolved` or any other of its strings is.
+import { noteDegraded } from '@/lib/scan/degraded';
+import {
+  MAX_NPM_JSON_KEY_CHARS,
+  MAX_NPM_NAME_CHARS,
+  MAX_NPM_SPEC_TEXT_CHARS,
+  MAX_NPM_VERSION_CHARS,
+} from '@/lib/scan/entry-cap';
+
+const QUOTE = 34;
+const BACKSLASH = 92;
+const COLON = 58;
+
+function isJsonWhitespace(code: number): boolean {
+  return code === 32 || code === 10 || code === 13 || code === 9;
+}
+
+/**
+ * Does the JSON text hold an object key of more than `keyLimit` characters, or
+ * any other string of more than `valueLimit`? One pass over the raw text, which
+ * needs no valid JSON: string literals are found the way the parser finds them
+ * (a backslash escapes the next character), and a literal is a key when a colon
+ * follows it. The raw length counts, escapes included, which is never less than
+ * the length of the string they stand for.
+ */
+function overlongText(text: string, keyLimit: number, valueLimit: number): 'key' | 'value' | null {
+  const end = text.length;
+  let i = 0;
+  while (i < end) {
+    if (text.charCodeAt(i) !== QUOTE) {
+      i++;
+      continue;
+    }
+    const start = ++i;
+    while (i < end) {
+      const code = text.charCodeAt(i);
+      if (code === QUOTE) break;
+      i += code === BACKSLASH ? 2 : 1;
+    }
+    if (i - start > keyLimit) {
+      let next = i + 1;
+      while (next < end && isJsonWhitespace(text.charCodeAt(next))) next++;
+      if (next < end && text.charCodeAt(next) === COLON) return 'key';
+      if (i - start > valueLimit) return 'value';
+    }
+    i++;
+  }
+  return null;
+}
+
+/**
+ * `JSON.parse` for a package.json or, with `lockfile`, a package-lock.json. A
+ * file with an object key over `MAX_NPM_JSON_KEY_CHARS` is not parsed, nor is a
+ * lockfile with any string over `MAX_NPM_SPEC_TEXT_CHARS` (a real one holds
+ * versions, URLs, hashes and short ranges; a package.json may hold one long
+ * spec, which stays one unread spec). It throws like text that is no JSON, so
+ * every caller treats the file as unreadable, and the scan is noted as degraded.
+ */
+export function parseNpmJson(content: string, lockfile = false): unknown {
+  const overlong = overlongText(content, MAX_NPM_JSON_KEY_CHARS, lockfile ? MAX_NPM_SPEC_TEXT_CHARS : Infinity);
+  if (overlong === 'key') {
+    noteDegraded('npm files', `an object key over ${MAX_NPM_JSON_KEY_CHARS} characters, file not read`);
+    throw new SyntaxError('object key over the length limit');
+  }
+  if (overlong === 'value') {
+    noteDegraded('npm lockfiles', `a text over ${MAX_NPM_SPEC_TEXT_CHARS} characters, file not read`);
+    throw new SyntaxError('lockfile text over the length limit');
+  }
+  return JSON.parse(content);
+}
+
+/**
+ * May `name` be used as a package name? False for a string over
+ * `MAX_NPM_NAME_CHARS`, which the caller skips; the scan is noted as degraded.
+ * A value that is no string passes: it is not what the limit is about.
+ */
+export function npmNameFits(name: unknown): boolean {
+  if (typeof name !== 'string' || name.length <= MAX_NPM_NAME_CHARS) return true;
+  noteDegraded('npm package names', `over ${MAX_NPM_NAME_CHARS} characters, skipped`);
+  return false;
+}
+
+/** The same for a version and `MAX_NPM_VERSION_CHARS`. */
+export function npmVersionFits(version: unknown): boolean {
+  if (typeof version !== 'string' || version.length <= MAX_NPM_VERSION_CHARS) return true;
+  noteDegraded('npm versions', `over ${MAX_NPM_VERSION_CHARS} characters, skipped`);
+  return false;
+}

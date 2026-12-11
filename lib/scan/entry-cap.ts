@@ -43,13 +43,51 @@ export const MAX_NPM_RANGE_COMPARATORS = 3_000_000;
 
 /**
  * Characters of npm dependency specs one resolution parses, each distinct text
- * counted once per mode (strict, loose). Parsing is linear, 0.3 to 1 microsecond
- * per character measured, so the budget is at most about a second; ordinary
- * monorepos measured parse under a thousand. Past it a range is not read: the
- * recorded copies of its name are queried as for a spec without a range, nothing
- * the narrow override would drop is dropped, and the scan is noted as degraded.
+ * counted once per mode (strict, loose). Parsing is linear: 0.3 to 1 microsecond
+ * per character for ordinary ranges and about 3.5 for long runs of digits in
+ * loose mode, so the budget is about a second in the worst case measured. All
+ * distinct specs of thirty real repositories together are under 15000
+ * characters. Past it a range is not read: the recorded copies of its name are
+ * queried as for a spec without a range, the version the lockfile of its
+ * project installs for it is queried whatever the range says, nothing the
+ * narrow override would drop is dropped, and the scan is noted as degraded.
  */
-export const MAX_NPM_SPEC_CHARS = 1_000_000;
+export const MAX_NPM_SPEC_CHARS = 300_000;
+
+// Longest text of each kind the npm path takes from a repository file.
+//
+// V8 hashes a string of more than 16383 characters by its length alone, so
+// equally long strings collide in every Map, Set and object. A few thousand of
+// them cost a minute or more, for object keys inside `JSON.parse` already (it
+// interns every key). With the limits below no such string becomes a key, so no
+// lookup behind them has to care about length. What a limit turns away is
+// missing from the result, and the scan is noted as degraded with the limit,
+// never with the text.
+
+/** A package name: npm publishes none over 214 characters. A longer one is skipped. */
+export const MAX_NPM_NAME_CHARS = 214;
+
+/** A version: semver rejects one over 256 characters. A longer one is skipped. */
+export const MAX_NPM_VERSION_CHARS = 256;
+
+/**
+ * One dependency spec. With a package name and a separator in front it stays
+ * under the 16383 characters above; a real spec has a few dozen. A longer one is
+ * not read, with the consequences of `MAX_NPM_SPEC_CHARS`.
+ */
+export const MAX_NPM_SPEC_TEXT_CHARS = 16_000;
+
+/**
+ * An object key of a package.json or package-lock.json. The longest keys of a
+ * real file are the install locations of a lockfile, paths below the project
+ * folder, and Linux takes no path over 4096 bytes. A file with a longer key is
+ * not parsed at all (the parser itself would pay for it) and counts as
+ * unreadable. So does a package-lock.json that holds any other string over
+ * `MAX_NPM_SPEC_TEXT_CHARS`: a real one holds versions, URLs, hashes and short
+ * ranges, and with that no reader of a lockfile meets a string it would have
+ * to measure.
+ */
+export const MAX_NPM_JSON_KEY_CHARS = 4096;
 
 /** Dependency entries one scan processes per ecosystem; more are dropped and the scan counts as degraded. */
 export const MAX_DEPENDENCY_ENTRIES = 5000;
