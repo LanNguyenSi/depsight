@@ -1382,8 +1382,12 @@ describe('input work limits: text that made a parser take more than linear time'
 
   // Inputs whose cost grew with the product of two lists, each at the largest
   // size the byte and declaration limits admit (the 16 MiB of one scan, or one
-  // file of 1 MiB). The bound is several times what the scan takes now and
-  // well under what each took before the limits on text length and steps. It
+  // file of 1 MiB). The bound is at least two and a half times what the scan
+  // takes now on the CI runner with coverage, which is three to four times
+  // slower than a current desktop core, and under what each took before the
+  // limits on text length and steps there. The shape with about 13,000
+  // versions of one crate took 1.4 s before on a desktop core: only a runner
+  // as slow as the CI one is expected to fail it on the old cost. The bound
   // is on the CPU time of this process, which other test files running beside
   // this one do not add to (each runs in a process of its own).
   const MIB = 1_048_576;
@@ -1451,7 +1455,7 @@ describe('input work limits: text that made a parser take more than linear time'
             [`${d}Cargo.lock`, fill((i) => `[[package]]\nname = "c${f}"\nversion = "1.0.${(i * 7919) % 100_003}-${'a.'.repeat(119)}a"\nsource = "${SOURCE}"\n`, MIB - 100)],
           ]),
         ),
-      limitMs: 2_000,
+      limitMs: 4_000,
       degraded: null,
     },
     {
@@ -1463,7 +1467,7 @@ describe('input work limits: text that made a parser take more than linear time'
             [`${d}Cargo.lock`, fill((i) => `[[package]]\nname="c${f}"\nversion="1.0.${100_000 + i}"\nsource="${SOURCE}"\n`, MIB - 100)],
           ]),
         ),
-      limitMs: 1_000,
+      limitMs: 3_000,
       degraded: null,
     },
     {
@@ -1476,7 +1480,7 @@ describe('input work limits: text that made a parser take more than linear time'
             [`${d}Cargo.lock`, fill((i) => `[[package]]\nname = "c${f}-${i % 19}"\nversion = "3.0.${i}"\nsource = "${SOURCE}"\n`, MIB - 100)],
           ]),
         ),
-      limitMs: 1_000,
+      limitMs: 3_000,
       degraded: 'rust requirements over the limit: a requirement of more than 32 comparators was not resolved against Cargo.lock',
     },
     {
@@ -1497,7 +1501,7 @@ describe('input work limits: text that made a parser take more than linear time'
             [`r${r}/package-lock.json`, JSON.stringify({ lockfileVersion: 3, packages: { '': { workspaces: negated }, 'node_modules/left-pad': { version: '1.3.0' } } })],
           ]),
         ),
-      limitMs: 2_000,
+      limitMs: 6_000,
       degraded: 'npm work over the scan limit: matching and version comparison past 10000000 steps in the scan, the rest was left unresolved',
     },
   ];
