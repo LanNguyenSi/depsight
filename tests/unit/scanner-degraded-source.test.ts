@@ -697,6 +697,18 @@ describe('dependency entry limit', () => {
       reason: 'npm files: an object key over 4096 characters, file not read',
       kept: [],
     },
+    {
+      what: 'a dependency spec that is an object without a text',
+      manifest: { name: 'app', dependencies: { dep: '1.0.0', odd: { toString: 1 } } },
+      reason: 'npm dependency specs: a value without a text, left out',
+      kept: ['dep'],
+    },
+    {
+      what: 'a dependency map that is an array',
+      manifest: { name: 'app', dependencies: ['npm:real@^1.0.0'], devDependencies: { dep: '1.0.0' } },
+      reason: 'npm dependency maps: a value that is no object, left out',
+      kept: ['dep'],
+    },
   ].flatMap((row) => SCANNERS.map((scanner) => ({ ...row, scanner })));
 
   it.each(PAST_A_LIMIT)('npm with $what: the $scanner scanner leaves it out and is degraded', async ({ manifest, reason, kept, scanner }) => {

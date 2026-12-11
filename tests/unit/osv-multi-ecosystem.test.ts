@@ -893,9 +893,47 @@ describe('npm resolution: the work of reading declared ranges', () => {
       degraded: `npm package names: over ${MAX_NPM_NAME_CHARS} characters, skipped`,
       queried: [],
     },
-  ])('$name', async ({ a, floorKept, degraded, queried }) => {
+    {
+      name: 'an override left out for its over-long key keeps the floor',
+      a: { extra: { overrides: { ['n'.repeat(MAX_NPM_NAME_CHARS + 1)]: '^1.0.0' } } },
+      floorKept: true,
+      degraded: `npm package names: over ${MAX_NPM_NAME_CHARS} characters, skipped`,
+      queried: [],
+    },
+    {
+      name: 'a dependency field left out for being an array keeps the manifest unread: the floor is kept and nothing is added from it',
+      a: { extra: { optionalDependencies: { opt: '^1.0.0' }, peerDependencies: ['^1.0.0'] }, lock: { 'node_modules/opt': '1.4.0' } },
+      floorKept: true,
+      degraded: 'npm dependency maps: a value that is no object, left out',
+      queried: [],
+      notQueried: 'opt@1.4.0',
+    },
+    {
+      name: 'a bundled name left out for being an array keeps the manifest unread: the floor is kept and nothing is added from it',
+      a: { extra: { optionalDependencies: { opt: '^1.0.0' }, bundleDependencies: [['x']] }, lock: { 'node_modules/opt': '1.4.0' } },
+      floorKept: true,
+      degraded: 'npm package names: an array or object in place of a name, skipped',
+      queried: [],
+      notQueried: 'opt@1.4.0',
+    },
+    {
+      name: 'a lockfile entry whose version is an array leaves the lockfile unread: the floor is kept',
+      a: { lock: { 'node_modules/zzz': { version: ['a', 'b'] } } as unknown as Record<string, string> },
+      floorKept: true,
+      degraded: 'npm versions: an array or object in place of a version, skipped',
+      queried: [],
+    },
+    {
+      name: 'a spec that is an array is read as its text, and its manifest stays unread: the floor is kept',
+      a: { deps: { odd: ['^1.0.0'] as unknown as string }, lock: { 'node_modules/odd': '1.0.0' } },
+      floorKept: true,
+      degraded: null,
+      queried: ['odd@1.0.0'],
+    },
+  ])('$name', async ({ a, floorKept, degraded, queried, notQueried }) => {
     const scanned = await countLongKeyOps(LONGEST_KEY, () => scanCounting(viteRepo(a)));
 
+    if (notQueried !== undefined) expect(scanned.result.queried).not.toContain(notQueried);
     expect(scanned.result.degraded).toBe(degraded);
     expect(scanned.result.queried).toEqual(expect.arrayContaining(['vite@7.5.0', 'vite@7.6.0', ...queried]));
     expect(scanned.result.queried.includes('vite@7.3.5')).toBe(floorKept);
@@ -1071,5 +1109,109 @@ describe('npm resolution: the length limits of names, versions, object keys and 
     const farOver = await countLongKeyOps(FAR_OVER - 1, () => scan({ files: files(FAR_OVER) }));
     expect(farOver.result.degraded).not.toBeNull();
     expect(farOver.longKeyOps).toBe(0);
+  });
+
+  // The same limits for values that are no text and for the spellings of a key
+  // the raw pass has to follow. `long` is far over every limit.
+  const long = name(FAR_OVER);
+  // Two strings that a lockfile may hold, and whose joined text is over the hash limit.
+  const longPair = [name(8200), name(8200)];
+  const longAlias = `npm:${long}@^1.0.0`;
+  const MAPS_NOTE = 'npm dependency maps: a value that is no object, left out';
+  const VERSION_TEXT_NOTE = 'npm versions: an array or object in place of a version, skipped';
+  const lockOfDep = { 'package-lock.json': v3({ 'node_modules/dep': '1.5.0' }) };
+
+  it.each([
+    {
+      kind: 'a spec that is an array with an over-long alias target is left out',
+      files: { 'package.json': app({ dependencies: { a: [longAlias], dep: '^1.0.0' } }) },
+      note: NAMES_NOTE,
+      queried: ['dep@1.0.0'],
+    },
+    {
+      kind: 'a spec that is an array of one short alias is read as its text',
+      files: { 'package.json': app({ dependencies: { a: ['npm:real@^1.0.0'], dep: '^1.0.0' } }) },
+      note: null,
+      queried: ['dep@1.0.0', 'real@1.0.0'],
+    },
+    {
+      kind: 'dependencies, optionalDependencies and peerDependencies that are arrays of alias strings are left out',
+      files: {
+        'package.json': app({ dependencies: [longAlias], optionalDependencies: [longAlias], peerDependencies: [longAlias], devDependencies: dep.dependencies }),
+      },
+      note: MAPS_NOTE,
+      queried: ['dep@1.0.0'],
+    },
+    {
+      kind: 'dependencies that are null are read as absent',
+      files: { 'package.json': app({ dependencies: null, devDependencies: dep.dependencies }) },
+      note: null,
+      queried: ['dep@1.0.0'],
+    },
+    {
+      kind: 'dependencies that are one string are left out',
+      files: { 'package.json': app({ dependencies: 'abc', devDependencies: dep.dependencies }), ...lockOfDep },
+      note: MAPS_NOTE,
+      queried: ['dep@1.5.0'],
+    },
+    {
+      kind: 'a version that is an array in a lockfileVersion 1 entry is skipped',
+      files: {
+        'package.json': app(dep),
+        'package-lock.json': JSON.stringify({ lockfileVersion: 1, dependencies: { dep: { version: longPair } } }),
+      },
+      note: VERSION_TEXT_NOTE,
+      queried: ['dep@1.0.0'],
+    },
+    {
+      kind: 'a version that is an array in a packages entry is skipped',
+      files: {
+        'package.json': app(dep),
+        'package-lock.json': JSON.stringify({ lockfileVersion: 2, packages: { '': {}, 'node_modules/dep': { version: longPair } } }),
+      },
+      note: VERSION_TEXT_NOTE,
+      queried: ['dep@1.0.0'],
+    },
+    {
+      kind: 'a version that is an array in the lockfileVersion 2 mirror leaves the lockfile unread for the override',
+      files: {
+        'package.json': app(dep),
+        'package-lock.json': JSON.stringify({
+          lockfileVersion: 2,
+          packages: { '': {}, 'node_modules/dep': { version: '1.5.0' } },
+          dependencies: { other: { version: longPair } },
+        }),
+      },
+      note: VERSION_TEXT_NOTE,
+      queried: ['dep@1.5.0'],
+    },
+    {
+      kind: 'a name that is an array in a packages entry is skipped',
+      files: {
+        'package.json': app(dep),
+        'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/dep': { name: longPair, version: '1.5.0' } } }),
+      },
+      note: 'npm package names: an array or object in place of a name, skipped',
+      queried: ['dep@1.0.0'],
+    },
+    {
+      kind: 'an over-long key that starts with an escaped quote makes the file unreadable',
+      files: { 'package.json': `{"name":"app","dependencies":{"dep":"^1.0.0"},"scripts":{"\\"${name(MAX_NPM_JSON_KEY_CHARS)}":"true"}}` },
+      note: KEYS_NOTE,
+      queried: [],
+    },
+    {
+      kind: 'an over-long key with whitespace before its colon makes the file unreadable',
+      files: { 'package.json': `{"name":"app","dependencies":{"dep":"^1.0.0"},"scripts":{"${name(MAX_NPM_JSON_KEY_CHARS + 1)}" \n\t: "true"}}` },
+      note: KEYS_NOTE,
+      queried: [],
+    },
+  ])('$kind', async ({ files, note, queried }) => {
+    const osv = stubOsv();
+    const scanned = await countLongKeyOps(FAR_OVER - 1, () => scan({ files }));
+
+    expect(scanned.result.degraded).toBe(note);
+    expect(osv.queries.map((q) => `${q.name}@${q.version}`).sort()).toEqual([...queried].sort());
+    expect(scanned.longKeyOps).toBe(0);
   });
 });

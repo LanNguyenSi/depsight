@@ -59,10 +59,14 @@ export const MAX_NPM_SPEC_CHARS = 300_000;
 // V8 hashes a string of more than 16383 characters by its length alone, so
 // equally long strings collide in every Map, Set and object. A few thousand of
 // them cost a minute or more, for object keys inside `JSON.parse` already (it
-// interns every key). With the limits below no such string becomes a key, so no
-// lookup behind them has to care about length. What a limit turns away is
-// missing from the result, and the scan is noted as degraded with the limit,
-// never with the text.
+// interns every key). The limits below apply where the text of an npm file
+// enters: to object keys before the file is parsed, to the strings of a
+// lockfile, to a name, a version and a spec where a reader takes one. An array
+// or object in the place of a name, a version or a spec is turned into its text
+// or left out there, so the limit is applied to the text that is used. What a
+// limit turns away is missing from the result, and the scan is noted as
+// degraded with the limit, never with the text. Other ecosystems have no such
+// limits.
 
 /** A package name: npm publishes none over 214 characters. A longer one is skipped. */
 export const MAX_NPM_NAME_CHARS = 214;

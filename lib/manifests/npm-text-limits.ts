@@ -78,18 +78,42 @@ export function parseNpmJson(content: string, lockfile = false): unknown {
 }
 
 /**
+ * Is the value an array or an object? JSON has no other value whose text can
+ * be long: a number, a boolean and null turn into a few characters.
+ */
+export function isJsonContainer(value: unknown): value is object {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
  * May `name` be used as a package name? False for a string over
- * `MAX_NPM_NAME_CHARS`, which the caller skips; the scan is noted as degraded.
- * A value that is no string passes: it is not what the limit is about.
+ * `MAX_NPM_NAME_CHARS` and for an array or object, whose text a later `String`
+ * or template would make as long as the file allows; the caller skips it and
+ * the scan is noted as degraded. A number, a boolean or null passes.
  */
 export function npmNameFits(name: unknown): boolean {
+  if (isJsonContainer(name)) {
+    noteDegraded('npm package names', 'an array or object in place of a name, skipped');
+    return false;
+  }
   if (typeof name !== 'string' || name.length <= MAX_NPM_NAME_CHARS) return true;
   noteDegraded('npm package names', `over ${MAX_NPM_NAME_CHARS} characters, skipped`);
   return false;
 }
 
-/** The same for a version and `MAX_NPM_VERSION_CHARS`. */
+/**
+ * Is `version` something a reader may turn into text itself? False, and noted,
+ * for an array or object.
+ */
+export function npmVersionIsText(version: unknown): boolean {
+  if (!isJsonContainer(version)) return true;
+  noteDegraded('npm versions', 'an array or object in place of a version, skipped');
+  return false;
+}
+
+/** The same as `npmNameFits` for a version and `MAX_NPM_VERSION_CHARS`. */
 export function npmVersionFits(version: unknown): boolean {
+  if (!npmVersionIsText(version)) return false;
   if (typeof version !== 'string' || version.length <= MAX_NPM_VERSION_CHARS) return true;
   noteDegraded('npm versions', `over ${MAX_NPM_VERSION_CHARS} characters, skipped`);
   return false;

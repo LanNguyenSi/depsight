@@ -9,7 +9,13 @@ import {
   manifestEcosystem,
 } from '@/lib/ecosystem';
 import { NpmSpecReader, isWildcardRange } from '@/lib/manifests/npm-spec-reader';
-import { npmNameFits, npmVersionFits, parseNpmJson } from '@/lib/manifests/npm-text-limits';
+import {
+  isJsonContainer,
+  npmNameFits,
+  npmVersionFits,
+  npmVersionIsText,
+  parseNpmJson,
+} from '@/lib/manifests/npm-text-limits';
 import { confirmRepositoryReadable, isNothingThere, noteDegraded } from '@/lib/scan/degraded';
 
 export interface TreeEntry {
@@ -1282,31 +1288,67 @@ export function mergeLockfileResolutions(
  * `bundleDependencies` / `bundledDependencies`, and the top-level keys of
  * `overrides`. Such an entry is taken out as if the manifest did not have it,
  * and `skipped` says that one was: what is left is no longer everything the
- * manifest declares. A value that is no JSON object is returned as it is.
- * Throws like `JSON.parse` for text that is no JSON, and for a file with an
+ * manifest declares. A dependency spec that is an array or object is checked
+ * as the text `String` gives it and replaced (by that text in `dependencies`
+ * and `devDependencies`, which are read as text, by null in the other two, of
+ * which only the key is read); one without a text is left out, and so is a
+ * dependency field that is neither an object nor null. `misshapen` says that
+ * one of these was met: the narrow override refuses such a manifest, and
+ * cleaning it here must not change that. A value that is no JSON object is
+ * returned as it is. Throws like `JSON.parse` for text that is no JSON, and for a file with an
  * object key over its limit (`parseNpmJson`).
  */
-function parseNpmManifest(content: string): { data: unknown; skipped: boolean } {
+function parseNpmManifest(content: string): { data: unknown; skipped: boolean; misshapen: boolean } {
   const data = parseNpmJson(content);
-  if (!isPlainObject(data)) return { data, skipped: false };
+  if (!isPlainObject(data)) return { data, skipped: false, misshapen: false };
   let skipped = false;
+  let misshapen = false;
   if (!npmNameFits(data.name)) {
     delete data.name;
     skipped = true;
   }
   for (const field of DECLARING_DEP_FIELDS) {
     const map = data[field];
-    if (!isPlainObject(map)) continue;
-    for (const [key, spec] of Object.entries(map)) {
-      const alias = typeof spec === 'string' ? parseNpmAlias(spec) : null;
-      if (npmNameFits(key) && (alias === null || npmNameFits(alias.realName))) continue;
-      delete map[key];
+    if (map === undefined || map === null) continue;
+    if (!isPlainObject(map)) {
+      // An array would declare packages called 0, 1 and so on, a string one per character.
+      noteDegraded('npm dependency maps', 'a value that is no object, left out');
+      delete data[field];
       skipped = true;
+      misshapen = true;
+      continue;
+    }
+    for (const [key, spec] of Object.entries(map)) {
+      let text: unknown = spec;
+      if (isJsonContainer(spec)) {
+        misshapen = true;
+        try {
+          text = String(spec);
+        } catch {
+          // An object whose `toString` is no function has no text.
+          noteDegraded('npm dependency specs', 'a value without a text, left out');
+          delete map[key];
+          skipped = true;
+          continue;
+        }
+      }
+      const alias = typeof text === 'string' ? parseNpmAlias(text) : null;
+      if (!npmNameFits(key) || (alias !== null && !npmNameFits(alias.realName))) {
+        delete map[key];
+        skipped = true;
+        continue;
+      }
+      if (text === spec) continue;
+      // `dependencies` and `devDependencies` are read as text; of the other two
+      // only the key is read, and only while the spec is no string.
+      map[key] = field === 'dependencies' || field === 'devDependencies' ? text : null;
     }
   }
   for (const field of ['bundleDependencies', 'bundledDependencies'] as const) {
     const list = data[field];
     if (!Array.isArray(list)) continue;
+    // The narrow override refuses a list with an item that is no string.
+    if (list.some(isJsonContainer)) misshapen = true;
     const kept = list.filter((name) => npmNameFits(name));
     if (kept.length === list.length) continue;
     data[field] = kept;
@@ -1320,7 +1362,7 @@ function parseNpmManifest(content: string): { data: unknown; skipped: boolean } 
       skipped = true;
     }
   }
-  return { data, skipped };
+  return { data, skipped, misshapen };
 }
 
 /**
@@ -1682,6 +1724,8 @@ function readNarrowManifest(path: string, content: string, specs: NpmSpecReader)
     return null;
   }
   const { data, skipped: entriesSkipped } = parsed;
+  // What `parseNpmManifest` left out or turned into text for its shape stays unread here.
+  if (parsed.misshapen) return null;
   if (!isPlainObject(data)) return null;
   const declarations: NarrowDeclaration[] = [];
   // `peerDependenciesMeta` of an unexpected shape makes the manifest unread.
@@ -2546,6 +2590,7 @@ function buildInstalledIndex(locks: Iterable<NarrowLockfile | null>): InstalledI
       // A workspace package folder entry without a version names nothing installed.
       if (tail === undefined && entry.version === undefined) continue;
       const name = declared ?? tail ?? key.split('/').pop()!;
+      if (!npmVersionIsText(entry.version)) return null;
       const version = String(entry.version);
       if (semver.valid(version) === null) {
         unknown.add(name);
@@ -2588,6 +2633,7 @@ function buildInstalledIndex(locks: Iterable<NarrowLockfile | null>): InstalledI
             if (!isPlainObject(entry.dependencies)) return null;
             stack.push(entry.dependencies);
           }
+          if (!npmVersionIsText(entry.version)) return null;
           const raw = String(entry.version);
           const aliasForm = raw.trim().startsWith('npm:');
           const alias = aliasForm ? parseNpmAlias(raw) : null;
