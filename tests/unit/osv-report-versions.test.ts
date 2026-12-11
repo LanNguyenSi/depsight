@@ -39,7 +39,8 @@ vi.mock('@/lib/manifest-discovery', async (importOriginal) => {
 
 import { createGitHubClient } from '@/lib/github';
 import { collectNpmReportVersions, fetchOsvAdvisories } from '@/lib/cve/osv';
-import { loadRepo, pkg, runScan } from './helpers/npm-repo-fixture';
+import { trackDegraded } from '@/lib/scan/degraded';
+import { loadRepo, pkg, runScan, v3 } from './helpers/npm-repo-fixture';
 
 /** The report rows for one project declaring `vite` (and optionally other packages) with the given specs. */
 async function rows(deps: Record<string, string>) {
@@ -326,8 +327,8 @@ describe('collectNpmReportVersions: cost grows linearly with the number of names
     ]);
 
     expect(counter.enumerations).toBe(1);
-    // One read builds the entries of the scan, one the per-name index; a per-name walk would read it 2000 times.
-    expect(narrowStub.additionReads).toBeLessThanOrEqual(2);
+    // The per-name index reads the list once; a per-name walk would read it 2000 times.
+    expect(narrowStub.additionReads).toBeLessThanOrEqual(1);
     const raised = new Map(result.map((r) => [r.name, r.raisedTo]));
     // Kept at the floor: peer key, alias target, non-string spec, bundled name.
     for (const kept of ['pkg-1', 'pkg-3', 'pkg-5', 'pkg-9']) expect(raised.get(kept)).toBeNull();
@@ -337,4 +338,30 @@ describe('collectNpmReportVersions: cost grows linearly with the number of names
     expect(raised.get('pkg-1999')).toBe('1.5.0');
     expect(result).toHaveLength(NAMES);
   });
+});
+
+describe('collectNpmReportVersions: the report does not pay for the entry list of the CVE scan', () => {
+  it('a range and lockfile that use up the comparator budget of the CVE scan leave the report undegraded', async () => {
+    const copies = Object.fromEntries(
+      Array.from({ length: 2000 }, (_, j) => [`node_modules/h${j}/node_modules/dup`, `1.${j}.0`]),
+    );
+    const files = {
+      'package.json': pkg({
+        name: 'app',
+        dependencies: { dup: Array.from({ length: 5000 }, (_, i) => `^${i + 20}.1.1`).join('||') },
+      }),
+      'package-lock.json': v3(copies),
+    };
+    const observed = { npm: ['package-lock.json'], yarn: [] };
+
+    const cve = await runScan(fetchOsvAdvisories, { files });
+    expect(cve.degraded).toContain('npm range checks');
+
+    loadRepo({ files });
+    const report = await trackDegraded(() =>
+      collectNpmReportVersions(createGitHubClient('t'), 'o', 'r', ['package.json'], observed, null),
+    );
+    expect(report.value.map((row) => row.name)).toEqual(['dup']);
+    expect(report.degraded).toBeNull();
+  }, 60_000);
 });

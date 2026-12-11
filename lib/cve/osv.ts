@@ -10,6 +10,7 @@ import {
 import {
   type FetchedManifest,
   type LockfileResolutions,
+  type NarrowNpmInputs,
   type NarrowNpmResolution,
   type ObservedTreeFacts,
   type ParsedNpmManifest,
@@ -33,9 +34,10 @@ import { collectGoDeps } from '@/lib/manifests/go';
 import { collectJavaDeps } from '@/lib/manifests/java';
 import { collectRustDeps } from '@/lib/manifests/rust';
 import { collectPhpDepsResolved } from '@/lib/manifests/php';
+import { NpmSpecReader, isWildcardRange } from '@/lib/manifests/npm-spec-reader';
 import type { GitHubAdvisory, Severity } from '@/lib/cve/github-advisories';
 import { noteDegraded } from '@/lib/scan/degraded';
-import { capDependencyEntries, MAX_NPM_RANGE_CHECKS } from '@/lib/scan/entry-cap';
+import { capDependencyEntries } from '@/lib/scan/entry-cap';
 import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 // ---- Pure helpers ----------------------------------------------------------
@@ -385,17 +387,18 @@ interface DepEntry {
  * so it keeps the previous behaviour: the stripped form when that parses as an
  * exact version, else null. A digit-free spec (`*`, `x`, `latest`,
  * `workspace:*`) is excluded on purpose: `semver.validRange` would accept `*`
- * and `minVersion` would wrongly resolve it to `0.0.0`.
+ * and `minVersion` would wrongly resolve it to `0.0.0`. `specs` is the scan's
+ * spec reader, so the text is parsed once per scan.
  */
-export function manifestFloor(versionSpec: string): string | null {
+export function manifestFloor(versionSpec: string, specs: NpmSpecReader = new NpmSpecReader()): string | null {
   const floor = versionSpec.replace(/^[^0-9]*/, '');
   if (floor === '') return null;
   const keepsStrippedForm = /^(?:\^|~|>=|=)?\s*v?\d/.test(versionSpec.trim());
   if (keepsStrippedForm && semver.valid(floor) !== null) return floor;
-  if (semver.validRange(versionSpec) === null) {
+  if (specs.read(versionSpec).range === null) {
     return semver.valid(floor) !== null ? floor : null;
   }
-  return semver.minVersion(versionSpec)?.version ?? null;
+  return specs.lowest(versionSpec)?.version ?? null;
 }
 
 /**
@@ -407,8 +410,8 @@ export function manifestFloor(versionSpec: string): string | null {
  * extra query. Empty when the spec has no floor. Only the query callers use
  * this; the dependency-age proof floor stays on `manifestFloor`.
  */
-function manifestQueryVersions(versionSpec: string): string[] {
-  const floor = manifestFloor(versionSpec);
+function manifestQueryVersions(versionSpec: string, specs: NpmSpecReader): string[] {
+  const floor = manifestFloor(versionSpec, specs);
   if (floor === null) return [];
   const bound = /^<=\s*(v?\d\S*)$/.exec(versionSpec.trim())?.[1];
   const exact = bound !== undefined ? semver.valid(bound) : null;
@@ -466,15 +469,21 @@ function manifestQueryVersions(versionSpec: string): string[] {
  * version; the merged map cannot attribute it). The narrow override's drop proof
  * is separate and untouched. The widening applies to workspace repositories
  * like any other.
+ *
+ * `specs` is the scan's spec reader. The floors of ranges its budgets left
+ * unchecked go to `uncheckedFloors` instead of the result: they may name versions
+ * nothing installs, so the caller puts them behind every other entry.
  */
 export function repoWideNpmEntries(
   manifests: ParsedNpmManifest[],
   npmLockfileResolutions: LockfileResolutions,
   yarnLockfileResolutions: LockfileResolutions,
+  specs: NpmSpecReader = new NpmSpecReader(),
+  uncheckedFloors: DepEntry[] = [],
 ): DepEntry[] {
   const merged = mergeLockfileResolutions([npmLockfileResolutions, yarnLockfileResolutions]);
   const { resolved: lockfileResolutions, ambiguous: ambiguousLockfileResolutions } = merged;
-  const chain = unionNpmDeps(manifests)
+  const chain = unionNpmDeps(manifests, specs)
     .flatMap(({ name, versionSpec }): DepEntry[] => {
       // Prefer the lockfile-resolved version (exact installed version) to
       // avoid false positives from the manifest floor. Fall back to the
@@ -489,7 +498,7 @@ export function repoWideNpmEntries(
       // range-derived) > ambiguous.
       const resolvedVersion = lockfileResolutions.get(name);
       if (resolvedVersion !== undefined) return [{ name, version: resolvedVersion }];
-      const floors = manifestQueryVersions(versionSpec);
+      const floors = manifestQueryVersions(versionSpec, specs);
       if (floors.length > 0) return floors.map((version) => ({ name, version }));
       return [{ name, version: ambiguousLockfileResolutions.get(name) ?? '' }];
     })
@@ -507,46 +516,37 @@ export function repoWideNpmEntries(
 
   // Declarations of one name times the versions the lockfiles record for that
   // name is a product of two sizes the repository controls (aliases of one
-  // package against a lockfile listing many copies). Each name's versions are
-  // read once, a (name, spec) pair is handled once (its pushes are deduped by
-  // `push`, so a repeat adds nothing), a name's observed copies are pushed once,
-  // and the range checks that remain share one budget per call. Past it a range
-  // counts as not satisfied, so its floor is queried: more is reported, never
-  // less. Below the budget the entries are exactly what a check per declaration
-  // would give.
-  const versionsByName = new Map<string, string[]>();
-  const versionsOf = (name: string): string[] => {
+  // package against a lockfile listing many copies), and each check costs as
+  // much as its range is long. So a spec is parsed once (`specs`), each name's
+  // versions are read and parsed once, a (name, range) pair is handled once (its
+  // pushes are deduped by `push`, so a repeat adds nothing), a name's observed
+  // copies are pushed once, and the checks that remain share the reader's
+  // comparator budget. Below the budget the entries are exactly what a check per
+  // declaration would give.
+  const versionsByName = new Map<string, { recorded: string[]; parsed: semver.SemVer[] }>();
+  const versionsOf = (name: string) => {
     let versions = versionsByName.get(name);
     if (versions === undefined) {
-      versions = lockfileVersionsOf(merged, name);
+      const recorded = lockfileVersionsOf(merged, name);
+      // A recorded string that is no version satisfies no range.
+      const parsed = recorded.map((version) => semver.parse(version)).filter((version) => version !== null);
+      versions = { recorded, parsed };
       versionsByName.set(name, versions);
     }
     return versions;
   };
   const handledPairs = new Set<string>();
   const copiesPushed = new Set<string>();
-  let rangeChecks = 0;
-  let budgetNoted = false;
-  const satisfiedByObserved = (versions: string[], versionSpec: string): boolean => {
-    for (const version of versions) {
-      if (rangeChecks >= MAX_NPM_RANGE_CHECKS) {
-        if (!budgetNoted) {
-          budgetNoted = true;
-          noteDegraded('npm range checks', 'step budget used up, remaining ranges counted as not satisfied');
-        }
-        return false;
-      }
-      rangeChecks += 1;
-      if (semver.satisfies(version, versionSpec)) return true;
-    }
-    return false;
-  };
   for (const { name, versionSpec } of npmDeclarations(manifests)) {
-    const pair = `${name}\u0000${versionSpec}`;
-    if (handledPairs.has(pair)) continue;
-    handledPairs.add(pair);
-    const range = semver.validRange(versionSpec);
-    if (range !== null && range !== '*') {
+    const { range, unread } = specs.read(versionSpec);
+    if (unread) {
+      // Nothing is known about the range: query what is installed, like for a
+      // declarer without a range, and the floor the text alone gives.
+      for (const version of manifestQueryVersions(versionSpec, specs)) uncheckedFloors.push({ name, version });
+    } else if (range !== null && !isWildcardRange(range)) {
+      const pair = `${name}\u0000${versionSpec}`;
+      if (handledPairs.has(pair)) continue;
+      handledPairs.add(pair);
       // A plain range needs its own floor only when nothing the lockfiles
       // installed for the name is a version this range accepts. With one merged
       // resolution that is the resolution; with observed versions but no single
@@ -557,16 +557,19 @@ export function repoWideNpmEntries(
       const resolvedVersion = lockfileResolutions.get(name);
       const satisfied =
         resolvedVersion !== undefined
-          ? semver.satisfies(resolvedVersion, versionSpec)
-          : satisfiedByObserved(versionsOf(name), versionSpec);
-      if (!satisfied) {
-        for (const version of manifestQueryVersions(versionSpec)) push({ name, version });
+          ? specs.satisfies(resolvedVersion, versionSpec)
+          : specs.satisfiedByAny(versionsOf(name).parsed, versionSpec);
+      if (satisfied !== true) {
+        for (const version of manifestQueryVersions(versionSpec, specs)) {
+          if (satisfied === null) uncheckedFloors.push({ name, version });
+          else push({ name, version });
+        }
       }
       if (resolvedVersion !== undefined) continue;
     }
     if (copiesPushed.has(name)) continue;
     copiesPushed.add(name);
-    for (const version of versionsOf(name)) push({ name, version });
+    for (const version of versionsOf(name).recorded) push({ name, version });
   }
   return out;
 }
@@ -579,9 +582,14 @@ export function repoWideNpmEntries(
  * scan reads installs its version. Nothing else removes or replaces an entry, so the result is the
  * baseline plus additions, minus the provably safe drops. May hold several
  * entries for one name (one per installed version); consumers key by
- * (name, version) pair, not by name.
+ * (name, version) pair, not by name. `uncheckedFloors` (see `repoWideNpmEntries`)
+ * come last, so that the entry limit cuts them before anything a lockfile installs.
  */
-function applyNarrowOverride(baseEntries: DepEntry[], narrow: NarrowNpmResolution): DepEntry[] {
+function applyNarrowOverride(
+  baseEntries: DepEntry[],
+  narrow: NarrowNpmResolution,
+  uncheckedFloors: DepEntry[],
+): DepEntry[] {
   const out: DepEntry[] = [];
   const seen = new Set<string>();
   const push = (entry: DepEntry) => {
@@ -594,6 +602,9 @@ function applyNarrowOverride(baseEntries: DepEntry[], narrow: NarrowNpmResolutio
     if (!narrow.dropSafe(entry.name, entry.version)) push(entry);
   }
   for (const addition of narrow.additions) push(addition);
+  for (const entry of uncheckedFloors) {
+    if (!narrow.dropSafe(entry.name, entry.version)) push(entry);
+  }
   return out;
 }
 
@@ -601,16 +612,19 @@ function applyNarrowOverride(baseEntries: DepEntry[], narrow: NarrowNpmResolutio
 export interface PrefetchedNpmManifests {
   manifests: ParsedNpmManifest[];
   manifestFiles: FetchedManifest[];
+  /** The scan's spec reader, when the caller already read specs with one. */
+  specs?: NpmSpecReader;
 }
 
 /**
- * The npm part of `collectDeps`: the repo-wide chain plus the narrow override.
- * `entries` is exactly what `collectDeps` returns for npm; `manifests` and
- * `narrow` are the inputs it was built from, for `collectNpmReportVersions`.
- * `prefetched` skips the manifest reads (same files `fetchNpmManifests` would
- * read for `manifestPaths`); the lockfile reads still happen here.
+ * What the npm resolution reads: the manifests, the two lockfile resolutions and
+ * the inputs of the narrow override. Shared by the CVE scan (`collectNpmEntries`)
+ * and the dependency-age report (`collectNpmReportVersions`), which needs no
+ * repo-wide entry list. `prefetched` skips the manifest reads (same files
+ * `fetchNpmManifests` would read for `manifestPaths`); the lockfile reads still
+ * happen here.
  */
-async function collectNpmEntries(
+async function readNpmInputs(
   octokit: ReturnType<typeof createGitHubClient>,
   owner: string,
   repo: string,
@@ -618,7 +632,12 @@ async function collectNpmEntries(
   observedLockfilePaths?: { npm: string[]; yarn: string[] } | null,
   observedTreeFacts?: ObservedTreeFacts | null,
   prefetched?: PrefetchedNpmManifests,
-): Promise<{ entries: DepEntry[]; manifests: ParsedNpmManifest[]; narrow: NarrowNpmResolution }> {
+): Promise<{
+  manifests: ParsedNpmManifest[];
+  npmLockfileResolutions: LockfileResolutions;
+  yarnLockfileResolutions: LockfileResolutions;
+  narrowInputs: NarrowNpmInputs;
+}> {
   const paths = manifestPaths.length > 0 ? manifestPaths : ['package.json'];
   // The raw files the two fetchers below read, for the narrow override.
   const manifestFiles: FetchedManifest[] = prefetched ? [...prefetched.manifestFiles] : [];
@@ -646,19 +665,27 @@ async function collectNpmEntries(
         return emptyLockfileResolutions();
       }),
   ]);
+  return {
+    manifests,
+    npmLockfileResolutions,
+    yarnLockfileResolutions,
+    narrowInputs: { manifestPaths: paths, manifestFiles, lockfileFiles, observedLockfilePaths, observedTreeFacts },
+  };
+}
+
+/** The npm part of `collectDeps`: the repo-wide chain plus the narrow override. */
+async function collectNpmEntries(...source: Parameters<typeof readNpmInputs>): Promise<DepEntry[]> {
+  const { manifests, npmLockfileResolutions, yarnLockfileResolutions, narrowInputs } = await readNpmInputs(...source);
+  const specs = new NpmSpecReader();
+  const uncheckedFloors: DepEntry[] = [];
   const baseEntries = repoWideNpmEntries(
     manifests,
     npmLockfileResolutions,
     yarnLockfileResolutions,
+    specs,
+    uncheckedFloors,
   );
-  const narrow = resolveNarrowNpm({
-    manifestPaths: paths,
-    manifestFiles,
-    lockfileFiles,
-    observedLockfilePaths,
-    observedTreeFacts,
-  });
-  return { entries: applyNarrowOverride(baseEntries, narrow), manifests, narrow };
+  return applyNarrowOverride(baseEntries, resolveNarrowNpm(narrowInputs, specs), uncheckedFloors);
 }
 
 /** One row of the dependency-age report for an npm package name. */
@@ -722,7 +749,7 @@ export async function collectNpmReportVersions(
   prefetched?: PrefetchedNpmManifests,
   options?: NpmReportOptions,
 ): Promise<NpmReportVersion[]> {
-  const { manifests, narrow } = await collectNpmEntries(
+  const { manifests, narrowInputs } = await readNpmInputs(
     octokit,
     owner,
     repo,
@@ -731,11 +758,13 @@ export async function collectNpmReportVersions(
     observedTreeFacts,
     prefetched,
   );
+  const specs = prefetched?.specs ?? new NpmSpecReader();
+  const narrow = resolveNarrowNpm(narrowInputs, specs);
   const index = npmReportIndex(manifests, narrow, options);
-  return unionNpmDeps(manifests).map(({ name, versionSpec }) => ({
+  return unionNpmDeps(manifests, specs).map(({ name, versionSpec }) => ({
     name,
     strip: versionSpec.replace(/^[^0-9]*/, ''),
-    raisedTo: raisedNpmVersion(name, versionSpec, narrow, index, options),
+    raisedTo: raisedNpmVersion(name, versionSpec, narrow, index, specs, options),
   }));
 }
 
@@ -812,9 +841,10 @@ function raisedNpmVersion(
   versionSpec: string,
   narrow: NarrowNpmResolution,
   index: NpmReportIndex,
+  specs: NpmSpecReader,
   options?: NpmReportOptions,
 ): string | null {
-  const proofFloor = manifestFloor(versionSpec);
+  const proofFloor = manifestFloor(versionSpec, specs);
   if (proofFloor === null) return null;
   if (index.declaredOutside(name)) return null;
   // Default: the CVE scan's proof (`dropSafe`), which `overrides` block. The
@@ -991,16 +1021,7 @@ async function collectDeps(
 ): Promise<DepEntry[]> {
   switch (eco) {
     case 'npm':
-      return (
-        await collectNpmEntries(
-          octokit,
-          owner,
-          repo,
-          manifestPaths,
-          observedLockfilePaths,
-          observedTreeFacts,
-        )
-      ).entries;
+      return collectNpmEntries(octokit, owner, repo, manifestPaths, observedLockfilePaths, observedTreeFacts);
 
     case 'python': {
       const [pyDeps, lockfileResolutions] = await Promise.all([

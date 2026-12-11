@@ -3,6 +3,7 @@ import { createGitHubClient } from '@/lib/github';
 import { collectNpmReportVersions, type NpmReportVersion } from '@/lib/cve/osv';
 import { noteDegraded } from '@/lib/scan/degraded';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { NpmSpecReader } from '@/lib/manifests/npm-spec-reader';
 import { readBodyCapped } from '@/lib/pr/webhook-security';
 import { getEcosystemLabel, type Ecosystem } from '@/lib/ecosystem';
 import {
@@ -172,13 +173,15 @@ export async function analyzeDepAge(
   // Combine prod + dev deps across all manifests, dropping workspace-internal refs.
   // The cut keeps the lookups below (lockfile and narrow proofs read the full
   // manifests) and only trims the registry fan-out and the stored rows.
-  const allDeps = capDependencyEntries(unionNpmDeps(manifests), 'npm');
+  const specs = new NpmSpecReader();
+  const allDeps = capDependencyEntries(unionNpmDeps(manifests, specs), 'npm');
 
   // Per name, today's floor strip or the version each declaring project's own
   // lockfile proves (see `resolveNpmReportVersions`).
   const reportVersions = await resolveNpmReportVersions(octokit, owner, repo, manifestPaths, {
     manifests,
     manifestFiles,
+    specs,
     observedLockfilePaths: ecosystemInfo.observedLockfilePaths,
     observedTreeFacts: ecosystemInfo.observedTreeFacts,
   });
@@ -309,6 +312,7 @@ async function resolveNpmReportVersions(
   fetched: {
     manifests: ParsedNpmManifest[];
     manifestFiles: FetchedManifest[];
+    specs: NpmSpecReader;
     observedLockfilePaths: { npm: string[]; yarn: string[] } | null | undefined;
     observedTreeFacts: ObservedTreeFacts | null | undefined;
   },
@@ -321,7 +325,7 @@ async function resolveNpmReportVersions(
       manifestPaths,
       fetched.observedLockfilePaths,
       fetched.observedTreeFacts,
-      { manifests: fetched.manifests, manifestFiles: fetched.manifestFiles },
+      { manifests: fetched.manifests, manifestFiles: fetched.manifestFiles, specs: fetched.specs },
       // The report reads the proof without the CVE scan's `overrides` block.
       { overridesDoNotBlock: true },
     );

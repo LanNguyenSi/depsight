@@ -13,10 +13,11 @@
 // age and license lists and the non-npm lists follow the manifests (root, then
 // deeper ones), but the npm CVE list is the unioned declarations first, then
 // the lockfile copies and range floors added per declaration, then the narrow
-// override's additions at the end, and a baseline entry the override proves
-// not installed leaves its place and comes back, if at all, among the
-// additions. When nested manifests fill the limit, a root entry that sits in
-// that tail can fall out. The cut runs behind every
+// override's additions, then the floors of ranges that one of the two npm
+// budgets below left unchecked, and a baseline entry the override proves not
+// installed leaves its place and comes back, if at all, among the additions.
+// When nested manifests fill the limit, a root entry that sits in that tail can
+// fall out. The cut runs behind every
 // lookup table and proof that needs the full list (npm narrow override,
 // repo-local names, Go local modules, Java managed versions, Rust workspace
 // and lock): those read the uncut data, the cut only trims what is queried
@@ -24,19 +25,31 @@
 import { noteDegraded } from './degraded';
 
 /**
- * Range checks (`semver.satisfies` of a lockfile version against a declared
- * range) one npm resolution makes against the lockfile copies of a name, summed
- * over the call. Declarations of one name times the copies the lockfiles record
- * is a product of two repository-controlled sizes that the entry limit does not
- * bound (it cuts the finished list), so this budget does. Sized from a local
- * measurement of `semver.satisfies` (0.4 microseconds per call for a caret range
- * that fails early, 4 to 5 microseconds for a comparator range such as
- * `>=1.2.3` that is checked against 2000 versions, so the budget is about one
- * second of work in the worst case); the largest honest repository needs a few
- * thousand. Past it a range counts as not satisfied, which queries its
- * floor (more is reported, never less), and the scan is noted as degraded.
+ * Comparators one npm resolution tests in checks that repeat over lockfile
+ * content: the declared ranges of a name against the copies the lockfiles record
+ * for it, and an `overrides` range against every entry of its name. Ranges times
+ * versions times comparators per range is a product of sizes the repository
+ * controls that the entry limit does not bound (it cuts the finished list). The
+ * unit is the comparator (`^1.2.3` has two), because the cost of one check grows
+ * with the length of the range: a single `||` chain can hold tens of thousands.
+ * Measured on already parsed ranges and versions: 0.02 to 0.06 microseconds per
+ * comparator for ordinary versions, 0.3 for prereleases of a hundred
+ * identifiers, so the budget is 0.1 to 0.2 seconds of CPU and about 0.9 in the
+ * worst case found; ordinary monorepos measured test under a thousand. Past it a
+ * range counts as not satisfied, which queries its floor behind every other
+ * entry, and the scan is noted as degraded.
  */
-export const MAX_NPM_RANGE_CHECKS = 250_000;
+export const MAX_NPM_RANGE_COMPARATORS = 3_000_000;
+
+/**
+ * Characters of npm dependency specs one resolution parses, each distinct text
+ * counted once per mode (strict, loose). Parsing is linear, 0.3 to 1 microsecond
+ * per character measured, so the budget is at most about a second; ordinary
+ * monorepos measured parse under a thousand. Past it a range is not read: the
+ * recorded copies of its name are queried as for a spec without a range, nothing
+ * the narrow override would drop is dropped, and the scan is noted as degraded.
+ */
+export const MAX_NPM_SPEC_CHARS = 1_000_000;
 
 /** Dependency entries one scan processes per ecosystem; more are dropped and the scan counts as degraded. */
 export const MAX_DEPENDENCY_ENTRIES = 5000;

@@ -8,6 +8,7 @@ import {
   ecosystemPrecedence,
   manifestEcosystem,
 } from '@/lib/ecosystem';
+import { NpmSpecReader, isWildcardRange } from '@/lib/manifests/npm-spec-reader';
 import { confirmRepositoryReadable, isNothingThere, noteDegraded } from '@/lib/scan/degraded';
 
 export interface TreeEntry {
@@ -280,8 +281,14 @@ export interface UnionedDep {
  * it, regardless of which spec wins. Per-workspace version reporting needs
  * manifest provenance (a schema migration adding a workspace/manifestPath
  * dimension to Dependency) and is a deliberate, still-open follow-up.
+ *
+ * `specs` is the scan's spec reader; a spec its character budget left unread is
+ * non-comparable, and the reader notes the scan as degraded.
  */
-export function unionNpmDeps(manifests: ParsedNpmManifest[]): UnionedDep[] {
+export function unionNpmDeps(
+  manifests: ParsedNpmManifest[],
+  specs: NpmSpecReader = new NpmSpecReader(),
+): UnionedDep[] {
   const byName = new Map<string, UnionedDep>();
 
   // The lowest version a spec's semver range admits, or null when the spec is
@@ -290,15 +297,12 @@ export function unionNpmDeps(manifests: ParsedNpmManifest[]): UnionedDep[] {
   // returns null), or the universal wildcard (`*`, `x`, `''` — semver.validRange
   // normalizes all of these to `'*'`). The wildcard is excluded on purpose: its
   // minVersion is `0.0.0`, which would otherwise beat every concrete pin.
+  // Asked once per declaration for the candidate and for the incumbent, so it
+  // goes through `specs`, which reads each spec text once.
   const minComparableVersion = (spec: string): semver.SemVer | null => {
-    const trimmed = spec.trim();
-    const range = semver.validRange(trimmed);
-    if (!range || range === '*') return null;
-    try {
-      return semver.minVersion(trimmed);
-    } catch {
-      return null;
-    }
+    const { range } = specs.read(spec);
+    if (range === null || isWildcardRange(range)) return null;
+    return specs.lowest(spec);
   };
 
   // Should `candidate` replace `incumbent` as the kept (lowest/oldest) spec?
@@ -1549,12 +1553,10 @@ function isSelfOrAncestorDir(ancestor: string, dir: string): boolean {
 // Lockfile validity the way npm judges it: a version satisfies a spec in loose
 // mode and without `includePrerelease` (a prerelease version only satisfies a
 // range that itself names a prerelease of the same release).
-function satisfiesLikeNpm(version: string, range: string): boolean {
-  return semver.satisfies(version, range, true);
-}
+const LIKE_NPM = true;
 
-function isPlainSemverRange(spec: string): boolean {
-  return semver.validRange(spec, true) !== null;
+function isPlainSemverRange(spec: string, specs: NpmSpecReader): boolean {
+  return specs.read(spec, LIKE_NPM).range !== null;
 }
 
 interface NarrowDeclaration {
@@ -1607,7 +1609,7 @@ const DECLARING_DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDepend
 
 // A manifest whose dependency maps have an unexpected shape (not an object, a
 // spec that is not a string) counts as unread: it could declare anything.
-function readNarrowManifest(path: string, content: string): NarrowManifest | null {
+function readNarrowManifest(path: string, content: string, specs: NpmSpecReader): NarrowManifest | null {
   const data = parseJsonObject(content);
   if (!data) return null;
   const declarations: NarrowDeclaration[] = [];
@@ -1660,7 +1662,7 @@ function readNarrowManifest(path: string, content: string): NarrowManifest | nul
       });
     }
   }
-  const { overrides, plain: overridesPlain } = readOverrides(data.overrides);
+  const { overrides, plain: overridesPlain } = readOverrides(data.overrides, specs);
   return { path, dir: dirOf(path), data, declarations, overrides, overridesPlain };
 }
 
@@ -1675,13 +1677,13 @@ function peerIsOptional(meta: JsonObject | undefined, key: string): boolean {
 // name (no version selector, not the `.` self key) with a string spec that is a
 // semver range (so not a `$` reference, an alias, a URL, a tag or a nested
 // object). Anything else, or an `overrides` that is not an object, is not plain.
-function readOverrides(raw: unknown): { overrides: Map<string, string>; plain: boolean } {
+function readOverrides(raw: unknown, specs: NpmSpecReader): { overrides: Map<string, string>; plain: boolean } {
   const overrides = new Map<string, string>();
   if (raw === undefined) return { overrides, plain: true };
   if (!isPlainObject(raw)) return { overrides, plain: false };
   for (const [key, value] of Object.entries(raw)) {
     if (key === '.' || key.indexOf('@', 1) !== -1) return { overrides, plain: false };
-    if (typeof value !== 'string' || value.trim() === '' || !isPlainSemverRange(value)) {
+    if (typeof value !== 'string' || value.trim() === '' || !isPlainSemverRange(value, specs)) {
       return { overrides, plain: false };
     }
     overrides.set(key, value);
@@ -1693,12 +1695,12 @@ function readOverrides(raw: unknown): { overrides: Map<string, string>; plain: b
 // spec (a semver range), by name; entries of any other shape (a nested object, a
 // `$` reference, a key with a version selector, an alias or URL) are skipped.
 // Unlike `readOverrides` this does not stop at the first entry of another shape.
-function plainOverrideEntries(raw: unknown): Map<string, string> {
+function plainOverrideEntries(raw: unknown, specs: NpmSpecReader): Map<string, string> {
   const entries = new Map<string, string>();
   if (!isPlainObject(raw)) return entries;
   for (const [key, value] of Object.entries(raw)) {
     if (key === '.' || key.indexOf('@', 1) !== -1) continue;
-    if (typeof value !== 'string' || value.trim() === '' || !isPlainSemverRange(value)) continue;
+    if (typeof value !== 'string' || value.trim() === '' || !isPlainSemverRange(value, specs)) continue;
     entries.set(key, value);
   }
   return entries;
@@ -1754,6 +1756,8 @@ export const MAX_SLOW_SPEC_CHARS = 2_000_000;
 // The characters of slow-path specs a pass may still read (see above).
 export interface SlowSpecBudget {
   remaining: number;
+  /** The scan's spec reader: a spec it already read is not parsed again. */
+  specs?: NpmSpecReader;
 }
 
 // What the fetched lockfiles install, at any install path. `versions` holds, per
@@ -1905,6 +1909,7 @@ function isRegistryRange(spec: string, budget?: SlowSpecBudget): boolean {
     budget.remaining -= spec.length;
     if (budget.remaining < 0) return false;
   }
+  if (budget?.specs) return budget.specs.read(spec).range !== null;
   return semver.validRange(spec) !== null;
 }
 
@@ -2000,9 +2005,10 @@ export function repoHasOnlyRegistrySpecs(
   rootLockPackages: Iterable<Record<string, unknown>>,
   maxNodes: number = MAX_LOCK_INDEX_NODES,
   maxSlowChars: number = MAX_SLOW_SPEC_CHARS,
+  specs?: NpmSpecReader,
 ): boolean {
   let visited = 0;
-  const budget: SlowSpecBudget = { remaining: maxSlowChars };
+  const budget: SlowSpecBudget = { remaining: maxSlowChars, specs };
   const read = (data: Record<string, unknown>): boolean => {
     const count = registrySpecCount(data, budget);
     if (count === null) return false;
@@ -2549,14 +2555,15 @@ function lockfileListsDeclaration(
   lock: NarrowLockfile,
   decl: NarrowDeclaration,
   entryKey: string,
+  specs: NpmSpecReader,
   linkSatisfies: (entry: JsonObject, decl: NarrowDeclaration) => boolean,
 ): boolean {
   const entry = ownValue(lock.packages, entryKey);
   if (!isPlainObject(entry)) return false;
-  if (!isPlainSemverRange(decl.spec)) return true;
+  if (!isPlainSemverRange(decl.spec, specs)) return true;
   if (entry.link === true) return linkSatisfies(entry, decl);
   if (entry.name !== undefined && entry.name !== decl.key) return false;
-  return satisfiesLikeNpm(String(entry.version), decl.spec);
+  return specs.satisfies(String(entry.version), decl.spec, LIKE_NPM);
 }
 
 // Does every entry of the lockfile that installs one of the overridden names
@@ -2567,14 +2574,21 @@ function lockfileListsDeclaration(
 // by `name` field (aliases). `link` entries install no registry version and are skipped.
 // (A `name` of the wrong type and an `npm:` version that cannot be parsed are
 // not judged here: `buildInstalledIndex` refuses such a lockfile, which keeps
-// every baseline entry.)
-function lockfileHonoursOverrides(lock: NarrowLockfile, overrides: Map<string, string>): boolean {
+// every baseline entry.) One override is checked against every entry of its
+// name, so the checks are charged to the comparator budget of `specs`; one it
+// does not cover counts as not honoured.
+function lockfileHonoursOverrides(
+  lock: NarrowLockfile,
+  overrides: Map<string, string>,
+  specs: NpmSpecReader,
+): boolean {
   if (overrides.size === 0) return true;
   const check = (name: string | undefined, version: unknown): boolean => {
     if (name === undefined) return true; // a workspace folder entry without a name
     const range = overrides.get(name);
     if (range === undefined) return true;
-    return typeof version === 'string' && satisfiesLikeNpm(version, range);
+    const parsed = typeof version === 'string' ? semver.parse(version, LIKE_NPM) : null;
+    return parsed !== null && specs.satisfiedByAny([parsed], range, LIKE_NPM) === true;
   };
   for (const [key, entry] of Object.entries(lock.packages)) {
     if (key === '') continue;
@@ -2593,17 +2607,21 @@ function lockfileHonoursOverrides(lock: NarrowLockfile, overrides: Map<string, s
 /**
  * Compute the narrow override (see the banner above) from the files the
  * fetchers read. Pure; never throws: an internal error yields "no additions,
- * nothing removable", i.e. the baseline.
+ * nothing removable", i.e. the baseline. `specs` is the scan's spec reader; once
+ * it left a spec unread, nothing is removable either.
  */
-export function resolveNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
+export function resolveNarrowNpm(
+  inputs: NarrowNpmInputs,
+  specs: NpmSpecReader = new NpmSpecReader(),
+): NarrowNpmResolution {
   try {
-    return computeNarrowNpm(inputs);
+    return computeNarrowNpm(inputs, specs);
   } catch {
     return NO_NARROW_RESOLUTION;
   }
 }
 
-function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
+function computeNarrowNpm(inputs: NarrowNpmInputs, specs: NpmSpecReader): NarrowNpmResolution {
   const { manifestPaths, observedLockfilePaths, observedTreeFacts } = inputs;
 
   // Tree walk complete: lockfile paths observed (the walk was not truncated and
@@ -2618,7 +2636,7 @@ function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
   const manifestByPath = new Map<string, NarrowManifest | null>();
   for (const path of manifestPaths) {
     const raw = rawManifests.get(path);
-    manifestByPath.set(path, raw === undefined ? null : readNarrowManifest(path, raw));
+    manifestByPath.set(path, raw === undefined ? null : readNarrowManifest(path, raw, specs));
   }
   const manifests = [...manifestByPath.values()].filter((m): m is NarrowManifest => m !== null);
 
@@ -2698,7 +2716,14 @@ function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
     if (lock) rootLockPackages.push(lock.packages);
   }
   const workspacesProvable =
-    workspaceRoots.length > 0 && repoHasOnlyRegistrySpecs(manifests.map((m) => m.data), rootLockPackages);
+    workspaceRoots.length > 0 && 
+    repoHasOnlyRegistrySpecs(
+      manifests.map((m) => m.data),
+      rootLockPackages,
+      MAX_LOCK_INDEX_NODES,
+      MAX_SLOW_SPEC_CHARS,
+      specs,
+    );
 
   // The members a root's own lockfile proves, by folder; computed once per root.
   const membersByRoot = new Map<string, Map<string, NarrowManifest> | null>();
@@ -2822,7 +2847,7 @@ function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
       if (typeof version !== 'string' || semver.valid(version) === null) return false;
       const folderEntry = ownValue(lock.packages, entry.resolved);
       if (!isPlainObject(folderEntry) || folderEntry.version !== version) return false;
-      return satisfiesLikeNpm(version, decl.spec);
+      return specs.satisfies(version, decl.spec, LIKE_NPM);
     };
 
   // Every manifest the scan reads is locked. A manifest that was not read and
@@ -2867,16 +2892,16 @@ function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
       return m.declarations.every((d) => {
         if (!d.lockRequired) return true;
         const key = workspaceMemberLockKey(lock.packages, g.folder, d.key);
-        return key !== null && lockfileListsDeclaration(lock, d, key, linkSatisfies);
+        return key !== null && lockfileListsDeclaration(lock, d, key, specs, linkSatisfies);
       });
     }
     const linkSatisfies = linkToMemberSatisfies(lock, g.kind === 'root' ? g.members : null);
     const overridesOk = forReport
-      ? lockfileHonoursOverrides(lock, plainOverrideEntries(m.data.overrides))
-      : m.overridesPlain && lockfileHonoursOverrides(lock, m.overrides);
+      ? lockfileHonoursOverrides(lock, plainOverrideEntries(m.data.overrides, specs), specs)
+      : m.overridesPlain && lockfileHonoursOverrides(lock, m.overrides, specs);
     return (
       overridesOk &&
-      m.declarations.every((d) => !d.lockRequired || lockfileListsDeclaration(lock, d, `${NODE_MODULES}${d.key}`, linkSatisfies))
+      m.declarations.every((d) => !d.lockRequired || lockfileListsDeclaration(lock, d, `${NODE_MODULES}${d.key}`, specs, linkSatisfies))
     );
   };
   const everyManifestLockedMemo: { strict?: boolean; report?: boolean } = {};
@@ -2922,12 +2947,11 @@ function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
     const lock = governingLock(m, g);
     if (!lock) return null;
     if (g.kind === 'member' && workspaceMemberLockKey(lock.packages, g.folder, decl.key) !== topKey) return null;
-    const range = decl.spec.trim();
     // A spec that is no semver range (git, file:, tag, workspace:...) is
     // satisfied by nothing, so such a declaration is never narrow.
     const version = lockVersionAt(lock, topKey, decl.key);
     if (version === null) return null;
-    return satisfiesLikeNpm(version, range) ? version : null;
+    return specs.satisfies(version, decl.spec, LIKE_NPM) ? version : null;
   };
 
   // The versions the narrow resolution adds as `forReport` reads how each
@@ -3017,7 +3041,9 @@ function computeNarrowNpm(inputs: NarrowNpmInputs): NarrowNpmResolution {
         noInstallPolicyFiles &&
         everyManifestLocked(forReport) &&
         declarersAllNarrow(name, forReport) &&
-        baseVersionInstalledNowhere(name, baseVersion)
+        baseVersionInstalledNowhere(name, baseVersion) &&
+        // An unread spec could be one the lockfile does not satisfy or honour.
+        !specs.hasUnreadSpecs
       );
     } catch {
       return false;

@@ -53,6 +53,7 @@ import {
   workspaceMemberLockKey,
   type NarrowNpmInputs,
 } from '@/lib/manifest-discovery';
+import { countSemverWork } from './helpers/semver-work';
 import { pkg } from './helpers/npm-repo-fixture';
 
 type Files = Record<string, string>;
@@ -2180,8 +2181,7 @@ describe('workspace: a folder the root lockfile still links but the patterns do 
 describe('dropSafe: the declarers of a name are proven once, however many versions of it are asked about', () => {
   // Standalone projects each declaring `dup` with a lockfile of their own, and
   // one question per recorded version of `dup`: declarers times versions, two
-  // sizes the repository controls. Work is counted at `semver.satisfies`, the
-  // check each declarer's proof makes.
+  // sizes the repository controls. Work is counted in comparators tested.
   const PROJECTS = 40;
   const VERSIONS = 500;
   const standalone = () => {
@@ -2194,26 +2194,19 @@ describe('dropSafe: the declarers of a name are proven once, however many versio
     return resolveNarrowNpm(inputs(files, lockFiles));
   };
 
-  it.each(['dropSafe', 'dropSafeForReport'] as const)('%s answers one question per recorded version with a bounded number of range checks', (reading) => {
+  it.each(['dropSafe', 'dropSafeForReport'] as const)('%s answers one question per recorded version with a bounded number of comparators', async (reading) => {
     const resolved = standalone();
-    const target = semver as unknown as { satisfies: (...args: unknown[]) => boolean };
-    const real = target.satisfies;
-    let checks = 0;
-    target.satisfies = (...args) => {
-      checks += 1;
-      return real(...args);
-    };
-    let provable = 0;
-    try {
+    const { result: provable, comparators } = await countSemverWork(() => {
+      let count = 0;
       // 1.0.0 is installed by every project; every other version is installed nowhere.
-      for (let j = 0; j < VERSIONS; j++) if (resolved[reading]('dup', `1.${j + 1}.0`)) provable++;
+      for (let j = 0; j < VERSIONS; j++) if (resolved[reading]('dup', `1.${j + 1}.0`)) count++;
       expect(resolved[reading]('dup', '1.0.0')).toBe(false);
-    } finally {
-      target.satisfies = real;
-    }
+      return count;
+    });
     expect(provable).toBe(VERSIONS);
     // One proof per declarer, plus the lock checks of the first question: a few
-    // hundred. Per question it would be 500 x 40 = 20000.
-    expect(checks).toBeLessThan(500);
+    // hundred. Per question it would be 500 x 40 x 2 = 40000.
+    expect(comparators).toBeGreaterThan(0);
+    expect(comparators).toBeLessThan(500);
   });
 });
