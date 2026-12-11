@@ -3,7 +3,7 @@ type: invariant
 title: License classification - one shared classifier, per-ecosystem preparation
 description: classifyLicense, the COPYLEFT_LICENSES set and the needs-review list are defined once in lib/license/classifier.ts and shared by npm, PHP, Java, Python and Rust, so the copyleft set and the fallback list cannot diverge per ecosystem; Java full-name substring matching, PyPI free-text normalization and Rust dual-license reduction stay in the ecosystem files and run before the shared classifier. go.ts skips classification entirely by documented design.
 tags: [licenses, ecosystems, classifier]
-timestamp: 2026-12-11T10:18:46Z
+timestamp: 2026-12-11T18:48:42Z
 sources:
   - lib/license/classifier.ts
   - lib/license/detector.ts
@@ -12,6 +12,7 @@ sources:
   - lib/license/php.ts
   - lib/license/python.ts
   - lib/license/rust.ts
+  - lib/scan/work-budget.ts
 ---
 
 ## One shared classifier
@@ -22,7 +23,7 @@ The comparison is exact and case-insensitive after trimming: the input is trimme
 
 ## One entry limit per scan
 
-The npm path and the five dedicated scanners cut the dependency list they look up to its first 5000 entries before the first registry request (`lib/license/detector.ts:78#"capDependencyEntries(unionNpmDeps(manifests), 'npm')"`; each of `lib/license/{python,go,java,rust,php}.ts` cuts the collector's list the same way, the Go scanner too although it makes no lookup). A scan holds at most 5000 entries per ecosystem and stores no more rows, and a cut scan is a degraded run (`<ecosystem> dependency entries capped: kept 5000 of <found>`, no package names), so its success time does not advance. On the npm path the union that picks one spec per name parses each distinct spec once and at most 300,000 characters in all (`MAX_NPM_SPEC_CHARS`); a spec past that, or one longer than 16,000 characters, is kept only where no readable range competes for the name, and the run is degraded. A declaration whose package name is over 214 characters gets no row and a `package.json` with an object key over 4,096 characters is not read (`lib/manifest-discovery.ts`, `parseNpmManifest`); both mark the run as degraded, so its result can be incomplete. The classifier is unchanged: an entry that is kept is classified exactly as before.
+The npm path and the five dedicated scanners cut the dependency list they look up to its first 5000 entries before the first registry request (`lib/license/detector.ts:78#"capDependencyEntries(unionNpmDeps(manifests), 'npm')"`; each of `lib/license/{python,go,java,rust,php}.ts` cuts the collector's list the same way, the Go scanner too although it makes no lookup). A scan holds at most 5000 entries per ecosystem and stores no more rows, and a cut scan is a degraded run (`<ecosystem> dependency entries capped: kept 5000 of <found>`, no package names), so its success time does not advance. On the npm path the union that picks one spec per name parses each distinct spec once and at most 300,000 characters in all (`MAX_NPM_SPEC_CHARS`); a spec past that, or one longer than 16,000 characters, is kept only where no readable range competes for the name, and the run is degraded. A declaration whose package name is over 214 characters gets no row and a `package.json` with an object key over 4,096 characters is not read (`lib/manifest-discovery.ts`, `parseNpmManifest`); both mark the run as degraded, so its result can be incomplete. The manifests are read under the limits every scanner shares (`lib/scan/work-budget.ts`): a manifest over 1 MiB, or past 16 MiB of file content in the run, is not read, a file GitHub serves without content counts as one over the limit, and a parser reads the first 20,000 declarations of a file and 200,000 in the run; each marks the run as degraded. The classifier is unchanged: an entry that is kept is classified exactly as before.
 
 ## One needs-review list
 

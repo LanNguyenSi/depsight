@@ -1383,9 +1383,9 @@ describe('input work limits: text that made a parser take more than linear time'
   // Inputs whose cost grew with the product of two lists, each at the largest
   // size the byte and declaration limits admit (the 16 MiB of one scan, or one
   // file of 1 MiB). The bound is at least two and a half times what the scan
-  // takes now on the CI runner with coverage, which is three to four times
-  // slower than a current desktop core, and under what each took before the
-  // limits on text length and steps there. The shape with about 13,000
+  // takes now on the CI runner with coverage, which is roughly two to five
+  // times slower than a current desktop core, and under what each took before
+  // the limits on text length and steps there. The shape with about 13,000
   // versions of one crate took 1.4 s before on a desktop core: only a runner
   // as slow as the CI one is expected to fail it on the old cost. The bound
   // is on the CPU time of this process, which other test files running beside
