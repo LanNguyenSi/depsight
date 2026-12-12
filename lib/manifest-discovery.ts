@@ -577,10 +577,12 @@ export interface FetchedManifest {
  * it is skipped like an unreadable file and noted as degraded under `ecosystem`.
  * The files of one batch are admitted in path order once the batch is in, so
  * which file of a batch the scan limit turns away does not depend on which
- * request finished first. Once the run has taken the 16 MiB in, no further batch
- * is asked for at all (`scanContentHasRoom`): the bytes of a file are only
- * known when it has arrived, so asking would request and decode files only to
- * turn every one of them away.
+ * request finished first. A file the scan limit turns away closes the run to
+ * further content: no later batch is asked for at all (`scanContentHasRoom`),
+ * even if the count stopped short of the limit and a smaller file could still
+ * have fit. The bytes of a file are only known when it has arrived, so the
+ * other files of the batch that holds the refused one are already in, and they
+ * are refused one after the other.
  *
  * GitHub's default contents type answers a file over 1 MB with an empty body
  * (`encoding: "none"`, the real `size` beside it). That is a file over the
@@ -599,8 +601,9 @@ export async function fetchManifestContents(
   let notedFull = false;
   for (let i = 0; i < paths.length; i += BATCH_SIZE) {
     if (!scanContentHasRoom()) {
-      // The run has taken in all the content it may. Asking for this batch would
-      // pay a request and a base64 decode for every file in it to turn them all
+      // The run's content budget is closed: it has taken in all it may, or a
+      // file of an earlier batch went past it. Asking for this batch would pay
+      // a request and a base64 decode for every file in it to turn them all
       // away, so it is not asked for; which files those are depends only on the
       // path order, as it does for a file the budget turns away inside a batch.
       if (!notedFull) {

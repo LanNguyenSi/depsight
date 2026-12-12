@@ -125,9 +125,10 @@ async function runAutoScan() {
           // timestamps are written by the scanners themselves, so a repo whose
           // scanners all threw does not look freshly scanned.
           const previousAttemptAt = repo.lastScanAttemptAt ?? null;
+          const attemptAt = new Date();
           await prisma.repo.update({
             where: { id: repo.id },
-            data: { lastScanAttemptAt: new Date() },
+            data: { lastScanAttemptAt: attemptAt },
           });
 
           const results = await Promise.allSettled([
@@ -147,12 +148,15 @@ async function runAutoScan() {
             }
           }
 
-          // A rate limited run is not an attempt (it read nothing of the repo),
-          // so the repo goes back to the value it had: it is due again on the
-          // next cycle, as it was before this one.
+          // A rate limited batch is not counted as an attempt (one scanner of
+          // it may have finished before another was rate limited, but the repo
+          // did not go through), so it goes back to the value it had and is due
+          // again on the next cycle, as it was before this one. The write names
+          // this run's timestamp in its `where`: an attempt another process
+          // wrote in the meantime is newer, does not match, and stays.
           if (rateLimited) {
-            await prisma.repo.update({
-              where: { id: repo.id },
+            await prisma.repo.updateMany({
+              where: { id: repo.id, lastScanAttemptAt: attemptAt },
               data: { lastScanAttemptAt: previousAttemptAt },
             });
           }

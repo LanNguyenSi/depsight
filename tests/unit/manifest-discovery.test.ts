@@ -618,7 +618,7 @@ describe('fetchManifestContents', () => {
       getContent.mockImplementation(({ path }: { path: string }) =>
         path in files
           ? Promise.resolve({ data: { content: Buffer.from(files[path]).toString('base64') } })
-          : Promise.reject(new Error('404')),
+          : Promise.reject(Object.assign(new Error('Not Found'), { status: 404 })),
       );
     const readIn = (paths: string[]) =>
       trackDegraded(() => fetchManifestContents(fakeOctokit as unknown as Octokit, 'o', 'r', paths, 'go'));
@@ -656,21 +656,23 @@ describe('fetchManifestContents', () => {
       expect(degraded).toBe('go files over the scan size limit: a file past 16777216 bytes of content in the scan was not read');
     });
 
-    // A batch that cannot hold one readable file any more is not asked for. The
-    // size of a file is only known once it has arrived, so a run that has taken
-    // its 16 MiB in would pay a request and a base64 decode for every further
-    // file to turn every one of them away. The count of requests says it: the
-    // batches that fill the budget are asked for, what follows them is not, and
-    // the scan notes the limit once (the same note as the file the budget turned
-    // away inside a batch, and one scan keeps one of each).
+    // A batch that cannot hold one readable file any more is not asked for: the
+    // run closes to further content once its budget has refused a file (or
+    // taken the 16 MiB in), and asking again would pay a request and a base64
+    // decode for every file of the batch to turn every one of them away. The
+    // size of a file is only known once it has arrived, so the batch that holds
+    // the refused file is asked for and what follows it is not. The count of
+    // requests says it, and the scan notes the limit once (the same note as the
+    // file the budget turned away, and one scan keeps one of each).
     const FULL = 'go files over the scan size limit: a file past 16777216 bytes of content in the scan was not read';
-    const manyFiles = (big: number, extra: number) => {
+    const manyFiles = (big: number, extra: number, size = MIB, missing = 0) => {
       const files: Record<string, string> = {};
       const paths: string[] = [];
       for (let i = 0; i < big; i++) {
         paths.push(`m${String(i).padStart(2, '0')}/a.txt`);
-        files[`m${String(i).padStart(2, '0')}/a.txt`] = 'x'.repeat(MIB);
+        files[`m${String(i).padStart(2, '0')}/a.txt`] = 'x'.repeat(size);
       }
+      for (let i = 0; i < missing; i++) paths.push(`gone${i}/a.txt`);
       for (let i = 0; i < extra; i++) {
         paths.push(`x${String(i).padStart(2, '0')}/a.txt`);
         files[`x${String(i).padStart(2, '0')}/a.txt`] = 'y';
@@ -681,7 +683,9 @@ describe('fetchManifestContents', () => {
     it.each([
       {
         what: '16 MiB in the first two batches, 21 more files behind them',
+        size: MIB,
         big: 16,
+        missing: 0,
         extra: 21,
         requests: 20,
         kept: 16,
@@ -689,7 +693,9 @@ describe('fetchManifestContents', () => {
       },
       {
         what: '16 MiB filled by the last batch of the run, so every file was already asked for',
+        size: MIB,
         big: 16,
+        missing: 0,
         extra: 3,
         requests: 19,
         kept: 16,
@@ -697,21 +703,52 @@ describe('fetchManifestContents', () => {
       },
       {
         what: '15 MiB and 21 bytes of small files, so every batch still has room',
+        size: MIB,
         big: 15,
+        missing: 0,
         extra: 21,
         requests: 36,
         kept: 36,
         degraded: null,
       },
-    ])('$what: $requests requests, $kept files read', async ({ big, extra, requests, kept, degraded: note }) => {
-      const { files, paths } = manyFiles(big, extra);
-      serve(files);
-      const { value: result, degraded } = await readIn(paths);
+      {
+        // The budget fills 16 bytes short of the 16 MiB, the next file does not
+        // fit and is refused mid-batch, and the batches behind it go unasked
+        // although a smaller file would still have fitted.
+        what: '22 files of one byte under 1 MiB: refused at the 17th, the last two batches not asked for',
+        size: MIB - 1,
+        big: 22,
+        missing: 0,
+        extra: 0,
+        requests: 20,
+        kept: 16,
+        degraded: FULL,
+      },
+      {
+        // The budget fills exactly at the end of a batch and no file of that
+        // batch was refused (the four paths closing it answer 404), so the only
+        // note is the one the run makes when it walks away from the next batch.
+        what: '16 MiB exactly at a batch end with no refused file in it, 5 more files behind',
+        size: MIB,
+        big: 16,
+        missing: 4,
+        extra: 5,
+        requests: 20,
+        kept: 16,
+        degraded: FULL,
+      },
+    ])(
+      '$what: $requests requests, $kept files read',
+      async ({ size, big, missing, extra, requests, kept, degraded: note }) => {
+        const { files, paths } = manyFiles(big, extra, size, missing);
+        serve(files);
+        const { value: result, degraded } = await readIn(paths);
 
-      expect(getContent).toHaveBeenCalledTimes(requests);
-      expect(result).toHaveLength(kept);
-      expect(degraded).toBe(note);
-    });
+        expect(getContent).toHaveBeenCalledTimes(requests);
+        expect(result).toHaveLength(kept);
+        expect(degraded).toBe(note);
+      },
+    );
   });
 });
 

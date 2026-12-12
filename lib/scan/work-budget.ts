@@ -83,17 +83,21 @@ export const MAX_COMPOSER_LOCK_BYTES = 8 * 1_048_576;
  * the declarations whose lock was turned away are queried as declared.
  *
  * A reader that fetches more than one file asks `scanContentHasRoom` first, so
- * a run that has taken all of it in requests and decodes nothing further: the
- * bytes of a file are only known once it has arrived.
+ * a run asks for and decodes nothing further once a file of its has gone past
+ * this budget (or once it has taken the whole budget in): the bytes of a file
+ * are only known once it has arrived, so the other files of that batch are
+ * already in and get refused one after the other, and no later batch is asked
+ * for.
  */
 export const MAX_SCAN_CONTENT_BYTES = 16 * 1_048_576;
 
 /**
  * Can the current scanner run still take in another file? False once it has
- * taken `MAX_SCAN_CONTENT_BYTES` in (every file has at least one byte, so
- * nothing fits any more); always true outside a run, which has no budget. A
- * reader asks this before a batch of files so a full run neither requests nor
- * decodes them.
+ * taken `MAX_SCAN_CONTENT_BYTES` in, and already once its budget has refused a
+ * file: a file that did not fit closes the run even when the count stops short
+ * of the limit and a smaller file could still fit (`chargeScanContent`);
+ * always true outside a run, which has no budget. A reader asks this before a
+ * batch of files so a closed run neither requests nor decodes them.
  */
 export function scanContentHasRoom(): boolean {
   return hasScanContentRoom(MAX_SCAN_CONTENT_BYTES);
@@ -114,8 +118,10 @@ export const MAX_FILE_DECLARATIONS = 20_000;
  * Admit one file of `bytes` bytes into the scan: false, with the file to be
  * left unread, when it is over `fileLimit` or would take the run past
  * `MAX_SCAN_CONTENT_BYTES` in all. A refused file is noted as degraded with the
- * ecosystem and the limit that stopped it. Returns true, and counts the bytes
- * against the run, otherwise. Outside a scanner run only the file limit applies.
+ * ecosystem and the limit that stopped it, and a refusal of the second kind
+ * closes the run to further content (`chargeScanContent`). Returns true, and
+ * counts the bytes against the run, otherwise. Outside a scanner run only the
+ * file limit applies.
  */
 export function admitFileContent(ecosystem: string, bytes: number, fileLimit: number): boolean {
   if (bytes > fileLimit) {
@@ -135,11 +141,11 @@ export function admitFileContent(ecosystem: string, bytes: number, fileLimit: nu
 }
 
 /**
- * Note that the run has taken all the content it may take in and reads nothing
- * more (`scanContentHasRoom` told its reader so). The same note as the first
- * file the budget turned away, which is what this is: every file past it is
- * past the budget too, and `noteDegraded` keeps one of each reason, so the scan
- * says it once.
+ * Note that the run reads no more content (`scanContentHasRoom` told its
+ * reader so): it has taken all of it in, or a file has gone past the budget,
+ * which closes the run. The same note as the file the budget turned away, which
+ * is what this is: every later file is refused too, and `noteDegraded` keeps
+ * one of each reason, so the scan says it once.
  */
 export function noteScanContentFull(ecosystem: string): void {
   console.warn(`[scan] the scan limit of ${MAX_SCAN_CONTENT_BYTES} bytes is used up, the rest not read (${ecosystem})`);
@@ -358,5 +364,7 @@ export function spendWork(work: WorkSteps, steps: number, ecosystem: string): bo
 
 // What the limits above do not hold:
 //
-//   - Memory. The limits bound the bytes parsed and the declarations kept, not
-//     what `JSON.parse` allocates for a file within the byte limit.
+//   - Memory. The limits bound the file content a run reads (a run whose
+//     content budget refused a file asks for no more file, so its requests and
+//     decodes stop there too) and the declarations it keeps, not what
+//     `JSON.parse` allocates for a file within the byte limit.

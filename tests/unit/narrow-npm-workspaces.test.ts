@@ -1329,6 +1329,35 @@ describe('the step budget covers the lockfile lookups of a member declaration', 
       addsLast: true,
       degraded: null,
     },
+    // The boundary of the charge, computed from the formula: a member 16
+    // folders deep with a 255-character path costs 17 keys of (255 + 14 + the
+    // name) steps per declaration. Over declarations named p0..p(N-1) (names
+    // of two, three, four, and from p1000 on of five characters) one pass over
+    // them costs 4658N - 18870 for N above 1000, and a run makes two such
+    // passes (the narrow resolution, then the lock check) plus one lookup for
+    // the declaration dropSafe asks about, plus a few dozen steps for the
+    // workspace pattern: 1076 of them cost 9,990,936 of the 10,000,000 and are
+    // neither degraded nor unlocked, and 1077 cost 10,000,252 and are both
+    // (the resolution pass still fits, it is the lock check that runs out).
+    // One key less per lookup, or 14 characters less per key, puts 1077 back
+    // inside the budget: these two rows are what pin the count of keys and
+    // their length.
+    {
+      what: 'the largest count of deep-member declarations that is not degraded',
+      folder: deepFolder(MAX_MEMBER_FOLDER_SEGMENTS, 15),
+      declarations: 1076,
+      drops: true,
+      addsLast: true,
+      degraded: null,
+    },
+    {
+      what: 'one deep-member declaration more, and the run is degraded',
+      folder: deepFolder(MAX_MEMBER_FOLDER_SEGMENTS, 15),
+      declarations: 1077,
+      drops: false,
+      addsLast: true,
+      degraded: WORK_NOTE,
+    },
   ])('$what', async ({ folder, declarations, drops, addsLast, degraded }) => {
     const { value: got, degraded: note } = await runIn(folder, declarations);
 
