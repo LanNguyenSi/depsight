@@ -1665,10 +1665,12 @@ describe('input work limits: text that made a parser take more than linear time'
       degraded: 'rust requirements over the limit: a requirement of more than 32 comparators was not resolved against Cargo.lock',
     },
     {
-      shape: '16 composer.json of 1 MiB whose one constraint is a string nested in 3,000 arrays',
+      // depth just under the nesting pre-pass limit, so the file is still
+      // parsed and the constraint skip is still what this row measures
+      shape: '16 composer.json of 1 MiB whose one constraint is a string nested in 250 arrays',
       files: () =>
         Object.fromEntries(
-          dirs(16).map((d, f) => [`${d}composer.json`, `{"require":{"a${f}/b":${'['.repeat(3000)}"${'1'.repeat(MIB - 20_000)}"${',1]'.repeat(3000)}}}`]),
+          dirs(16).map((d, f) => [`${d}composer.json`, `{"require":{"a${f}/b":${'['.repeat(250)}"${'1'.repeat(MIB - 20_000)}"${',1]'.repeat(250)}}}`]),
         ),
       limitMs: 2_000,
       degraded: 'php version constraints: an array or object in place of a version constraint, skipped',
@@ -1684,6 +1686,80 @@ describe('input work limits: text that made a parser take more than linear time'
         ),
       limitMs: 6_000,
       degraded: 'npm work over the scan limit: matching and version comparison past 10000000 steps in the scan, the rest was left unresolved',
+    },
+    {
+      // The pre-pass stops at depth 257 without reading the rest of the file.
+      shape: 'a package-lock.json of 500,000 nested arrays',
+      files: () => ({
+        'package.json': pkg({ 'left-pad': '1.3.0' }),
+        'package-lock.json': `${'['.repeat(500_000)}${']'.repeat(500_000)}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'npm nesting over the file limit: a file nested deeper than 256 levels was not read',
+    },
+    {
+      shape: 'a package.json whose one field holds an array of 300,000 empty objects',
+      files: () => ({
+        'package.json': `{"name":"app","dependencies":{"left-pad":"1.3.0"},"junk":[${'{},'.repeat(300_000)}0]}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'npm JSON containers over the file limit: a file with more than 100000 JSON containers was not read',
+    },
+    {
+      shape: 'a composer.lock of 3 MiB whose packages array holds a million empty objects',
+      files: () => ({
+        'composer.json': composer({ 'a/b': '1.0' }),
+        'composer.lock': `{"packages":[${'{},'.repeat(1_000_000)}{}]}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'php JSON containers over the file limit: a file with more than 800000 JSON containers was not read',
+    },
+    {
+      // Every lockfile stays under the file limit; the count only passes the
+      // scan limit because each lockfile is parsed (and counted) twice, once
+      // for the repo-wide resolution and once for the narrow override.
+      shape: '16 projects with 16 lockfiles of 40,000 empty arrays each, below the file limit and past the scan limit',
+      files: () =>
+        Object.fromEntries(
+          dirs(16).flatMap((d) => [
+            [`${d}package.json`, pkg({ 'left-pad': '1.3.0' })],
+            [`${d}package-lock.json`, `{"lockfileVersion":3,"packages":{"":{},"z":[${'[],'.repeat(40_000)}[]],"node_modules/left-pad":{"version":"1.3.0"}}}`],
+          ]),
+        ),
+      limitMs: 2_000,
+      degraded: 'npm JSON containers over the scan limit: a file past 1000000 JSON containers of the scan was not read',
+    },
+    {
+      // control: the count skips string literals, so a field that quotes a
+      // template with braces is read like any other text
+      shape: 'control: a package.json whose description field quotes a template with braces',
+      files: () => ({
+        'package.json': `{"name":"app","version":"1.0.0","description":"${'{{name}}-'.repeat(110_000)}","dependencies":{"left-pad":"1.3.0"}}`,
+      }),
+      limitMs: 2_000,
+      degraded: null,
+    },
+    {
+      // control: a realistic 1 MiB package-lock.json, read like any other
+      shape: 'control: a realistic 1 MiB package-lock.json of 8,000 entries',
+      files: () => ({
+        'package.json': pkg({ 'left-pad': '1.3.0' }),
+        'package-lock.json': `{"lockfileVersion":3,"packages":{"":{},${fill((i) => `"node_modules/p${String(i).padStart(5, '0')}":{"version":"1.${i % 97}.${i % 11}","resolved":"https://registry.npmjs.org/p/-/p-1.${i % 97}.${i % 11}.tgz","integrity":"sha512-${'a'.repeat(40)}-${'b'.repeat(40)}=="},`, MIB - 200)}"node_modules/left-pad":{"version":"1.3.0"}}}`,
+      }),
+      limitMs: 2_000,
+      degraded: null,
+    },
+    {
+      // control: the largest legitimate composer.lock, at the 8 MiB byte limit,
+      // read like any other (3,600 real-shaped entries, under the 5,000-entry
+      // limit and under every limit of this change)
+      shape: 'control: an 8 MiB composer.lock of 3,600 realistic packages',
+      files: () => ({
+        'composer.json': composer({ 'acme/app': '1.0' }),
+        'composer.lock': `{"packages":[${fill((i) => `{"name":"vendor/package-${i}","version":"1.${i % 97}.${i % 11}","description":"A library that does the things vendor/package-${i} does, for a large application, and keeps doing them across releases.","keywords":["library","package","vendor","utility"],"type":"library","time":"2024-06-15T10:20:30+00:00","source":{"type":"git","url":"https://github.com/vendor/package-${i}","reference":"${'f'.repeat(40)}"},"dist":{"type":"zip","url":"https://api.github.com/repos/vendor/package-${i}/zipball/v1.${i % 97}.${i % 11}","reference":"${'f'.repeat(40)}","shasum":"${'0'.repeat(40)}"},"autoload":{"psr-4":{"Vendor\\\\Package${i}\\\\":"src/"}},"require":{"php":">=8.1","ext-json":"*",${range(70).map((k) => `"vendor/dep-${k}":"^1.0"`).join(',')}}},`, 8 * MIB - 1000)}{"name":"acme/app","version":"1.0.0"}]}`,
+      }),
+      limitMs: 3_000,
+      degraded: null,
     },
   ];
 

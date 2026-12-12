@@ -32,6 +32,8 @@ interface Tracker {
   repoCheck?: Promise<void>;
   /** Declarations the parsers of the run have read so far (`grantScanDeclarations`). */
   declarations?: number;
+  /** JSON containers the pre-parse structure count has taken for the files of the run (`grantJsonContainers`). */
+  jsonContainers?: number;
   /** Steps of pairwise work the run has left (`scanWorkSteps`). */
   work?: WorkSteps;
   /** Paths of the `*.lock` files in the git tree, when the walk saw all of it (`rememberTreeLockPaths`). */
@@ -131,6 +133,22 @@ export function grantScanDeclarations(count: number, limit: number): number {
   const taken = tracker.declarations ?? 0;
   const granted = Math.min(count, limit - taken);
   tracker.declarations = taken + granted;
+  return granted;
+}
+
+/**
+ * Take up to `count` JSON containers (objects and arrays a `JSON.parse` is
+ * about to build) into the run's count, which never passes `limit`: returns
+ * how many of them the run still had room for. All of them outside a tracking
+ * scope, which has no run to count for. Every parse allocates again, so a file
+ * a run parses twice is counted twice (`jsonStructureFits`).
+ */
+export function grantJsonContainers(count: number, limit: number): number {
+  const tracker = storage.getStore();
+  if (!tracker) return count;
+  const taken = tracker.jsonContainers ?? 0;
+  const granted = Math.min(count, limit - taken);
+  tracker.jsonContainers = taken + granted;
   return granted;
 }
 

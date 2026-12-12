@@ -1118,7 +1118,9 @@ describe('workspace: adversarial lockfiles never widen a drop', () => {
   });
 
   it('a huge packages map: answered quickly and as for the small one', () => {
-    const FILLER = 300_000;
+    // 90,000 entries: a big map the container pre-pass still lets through (a
+    // file of more than 100,000 JSON containers is never parsed at all).
+    const FILLER = 90_000;
     const p = lockPackages();
     for (const k of ['node_modules/a', 'node_modules/b', 'packages/a', 'packages/b']) delete p[k];
     for (let i = 0; i < FILLER; i++) p[`node_modules/f${i}`] = { version: '1.0.0' };
@@ -1142,13 +1144,40 @@ describe('workspace: adversarial lockfiles never widen a drop', () => {
     expect(elapsed).toBeLessThan(8_000);
   }, 20_000);
 
-  it('a root lockfile beyond the node budget proves no member', () => {
+  it('a packages map past the container limit of a file is never parsed and proves nothing', () => {
+    // The per-file limit applies outside a tracking scope too: this call does
+    // not run inside `trackDegraded`, and the lockfile is rejected all the
+    // same (110,000 containers against a file limit of 100,000).
     const p = lockPackages();
-    for (let i = 0; i <= MAX_LOCK_INDEX_NODES; i++) p[`node_modules/f${i}`] = { version: '1.0.0' };
-    const r = resolve(manifests(), locks(p));
+    for (const k of ['node_modules/a', 'node_modules/b', 'packages/a', 'packages/b']) delete p[k];
+    for (let i = 0; i < 110_000; i++) p[`node_modules/f${i}`] = { version: '1.0.0' };
+    const m: Files = { 'package.json': pkg(rootManifest()) };
+    const r = resolve(m, locks(p));
     expect(r.dropSafe('vite', '7.0.0')).toBe(false);
     expect(versions(r)).toEqual([]);
   }, 30_000);
+
+  it('a root lockfile beyond the node budget proves no member', () => {
+    // A single lockfile cannot hold the whole budget as text any more (the
+    // container limit turns such a file away before it is parsed), so the
+    // budget is passed by twelve workspace roots whose lockfiles hold 90,000
+    // entries each: read one after the other, the last of them finds the
+    // budget spent, and no root is proven.
+    const files: Files = {};
+    const lockFiles: Files = {};
+    for (let w = 0; w < 12; w++) {
+      const dir = `w${w}`;
+      const p = lockPackages();
+      for (let i = 0; i < 90_000; i++) p[`node_modules/f${w}-${i}`] = { version: '1.0.0' };
+      files[`${dir}/package.json`] = pkg(rootManifest());
+      files[`${dir}/packages/a/package.json`] = pkg(memberA());
+      files[`${dir}/packages/b/package.json`] = pkg(memberB());
+      lockFiles[`${dir}/package-lock.json`] = lockOf(p);
+    }
+    const r = resolve(files, lockFiles);
+    expect(r.dropSafe('vite', '7.0.0')).toBe(false);
+    expect(versions(r)).toEqual([]);
+  }, 60_000);
 });
 
 // ---- part 4: folder bounds, folder specs, unread members -----------------------
@@ -1954,11 +1983,14 @@ describe('workspace: only registry specs anywhere (npm installs a folder named b
     expect(r.dropSafe('ra', '1.0.0')).toBe(false);
   });
 
-  it('the entries of all root lockfiles share one budget (two roots, each below it alone)', () => {
-    // Each lockfile holds a little over half the budget: alone, each would be
-    // read; together they exceed it, so no root is proven and the workspaces
+  it('the entries of all root lockfiles share one budget (roots each below it alone)', () => {
+    // A single lockfile cannot hold half the budget as text any more (the
+    // container limit turns a file of over 100,000 JSON containers away
+    // unread), so twelve roots hold a little under a twelfth of it each:
+    // alone, every lockfile would be read; read one after the other, they
+    // exceed the one shared budget, so no root is proven and the workspaces
     // add nothing.
-    const half = Math.floor(MAX_LOCK_INDEX_NODES / 2) + 1;
+    const underBudgetAlone = 90_000;
     const rootLock = (dir: string, filler: number) => {
       const packages: Packages = {
         '': { name: dir, version: '1.0.0', workspaces: ['packages/*'] },
@@ -1972,7 +2004,8 @@ describe('workspace: only registry specs anywhere (npm installs a folder named b
     const run = (filler: number) => {
       const files: Files = {};
       const lockFiles: Files = {};
-      for (const dir of ['one', 'two']) {
+      for (let r = 0; r < 12; r++) {
+        const dir = `root${String(r).padStart(2, '0')}`;
         files[`${dir}/package.json`] = pkg({ name: dir, version: '1.0.0', workspaces: ['packages/*'] });
         files[`${dir}/packages/a/package.json`] = pkg({ name: `${dir}-a`, version: '1.0.0', dependencies: { ra: '^1.0.0' } });
         lockFiles[`${dir}/package-lock.json`] = rootLock(dir, filler);
@@ -1980,7 +2013,7 @@ describe('workspace: only registry specs anywhere (npm installs a folder named b
       return resolveNarrowNpm(inputs(files, lockFiles));
     };
     expect(versions(run(10))).toEqual(['ra@1.2.0']); // control
-    expect(versions(run(half))).toEqual([]);
+    expect(versions(run(underBudgetAlone))).toEqual([]);
   }, 60_000);
 
   it('one pass over all specs: 100 workspace roots with 45000 specs each stay within a time bound', () => {
