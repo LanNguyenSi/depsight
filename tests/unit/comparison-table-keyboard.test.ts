@@ -186,4 +186,65 @@ describe('RepoComparisonTable keyboard access', () => {
     (row.props.onClick as () => void)();
     expect(cb).toHaveBeenCalledTimes(1);
   });
+
+  describe('failing scanner reason', () => {
+    const failing = [
+      {
+        ...repos[0],
+        scannerStatus: {
+          cve: { lastSuccessAt: '2026-01-02T03:04:05.000Z', error: 'OSV unreachable' },
+          license: { lastSuccessAt: null, error: null },
+          deps: { lastSuccessAt: null, error: 'registry 503' },
+        },
+      },
+    ];
+    const OPEN = 3; // useState order: sortCol, sortDir, page, openFailure
+
+    function failureTree(): ReactElement {
+      direct.on = true;
+      direct.calls = 0;
+      direct.setters = [];
+      return RepoComparisonTable({ repos: failing }) as ReactElement;
+    }
+
+    function failureHtml(): string {
+      return renderToStaticMarkup(
+        createElement(LocaleProvider, { initialLocale: 'en' }, createElement(RepoComparisonTable, { repos: failing })),
+      );
+    }
+
+    it('shows the failing scanner names without hover and keeps the reason behind a collapsed button', () => {
+      const html = failureHtml();
+      expect(html).toMatch(/<button type="button"[^>]*aria-expanded="false"[^>]*>/);
+      expect(html).toContain("CVE, Dependencies");
+      expect(html).not.toContain('OSV unreachable');
+      expect(html).not.toContain('title=');
+    });
+
+    it('lists scanner, error and last success once expanded', () => {
+      direct.state = ['health', 'asc', 1, 'r-1'];
+      const root = failureTree();
+      const row = findAll(root, 'tbody').flatMap((b) => findAll(b, 'tr'))[0];
+      const button = findAll(row, 'button').find((b) => b.props['aria-expanded'] !== undefined)!;
+      expect(button.props['aria-expanded']).toBe(true);
+      const text = JSON.stringify(findAll(row, 'li').map((li) => li.props.children));
+      expect(text).toContain('OSV unreachable');
+      expect(text).toContain('registry 503');
+    });
+
+    it('toggles the open row on click without opening the repository', () => {
+      const cb = vi.fn();
+      direct.on = true;
+      direct.calls = 0;
+      direct.setters = [];
+      const root = RepoComparisonTable({ repos: failing, onSelectRepo: cb }) as ReactElement;
+      const row = findAll(root, 'tbody').flatMap((b) => findAll(b, 'tr'))[0];
+      const button = findAll(row, 'button').find((b) => b.props['aria-expanded'] !== undefined)!;
+      let stopped = false;
+      (button.props.onClick as (e: unknown) => void)({ stopPropagation: () => { stopped = true; } });
+      expect(stopped).toBe(true);
+      expect(direct.setters[OPEN]).toHaveBeenCalledWith('r-1');
+      expect(cb).not.toHaveBeenCalled();
+    });
+  });
 });

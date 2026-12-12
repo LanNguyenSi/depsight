@@ -1,6 +1,6 @@
 'use client';
 
-import { useLocale } from '@/lib/i18n';
+import { useLocale, interpolate } from '@/lib/i18n';
 import {
   LineChart,
   Line,
@@ -58,6 +58,13 @@ export function RiskTimeline({ history, height = 200 }: RiskTimelineProps) {
   return (
     <div className="bg-gray-900 rounded-lg border border-gray-800 p-4">
       <h3 className="text-sm font-medium text-gray-400 mb-4">{t['timeline.title']}</h3>
+      <div
+        role="img"
+        aria-label={interpolate(t['timeline.chartLabel'], {
+          count: data.length,
+          score: data[data.length - 1].riskScore,
+        })}
+      >
       <ResponsiveContainer width="100%" height={height}>
         <LineChart data={data} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
@@ -121,6 +128,30 @@ export function RiskTimeline({ history, height = 200 }: RiskTimelineProps) {
           />
         </LineChart>
       </ResponsiveContainer>
+      </div>
+      <table className="sr-only">
+        <caption>{t['timeline.title']}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t['timeline.tableDate']}</th>
+            <th scope="col">{t['timeline.riskScore']}</th>
+            <th scope="col">{t['timeline.cves']}</th>
+            <th scope="col">{t['timeline.critical']}</th>
+            <th scope="col">{t['timeline.high']}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((d, i) => (
+            <tr key={i}>
+              <th scope="row">{d.fullDate}</th>
+              <td>{d.riskScore}</td>
+              <td>{d.cveCount}</td>
+              <td>{d.critical}</td>
+              <td>{d.high}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
       <div className="flex justify-center gap-6 mt-3 text-[10px] text-gray-400">
         <span className="flex items-center gap-1.5">
           <span className="w-4 h-px bg-red-400/50 inline-block" /> {t['timeline.legendCritical']}

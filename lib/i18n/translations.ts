@@ -260,6 +260,8 @@ const de = {
   'timeline.legendCritical': '>70 Kritisch',
   'timeline.legendHigh': '>40 Hoch',
   'timeline.legendMedium': '>10 Mittel',
+  'timeline.chartLabel': 'Risiko-Verlauf über {count} Scans, zuletzt Risk Score {score}; alle Werte stehen in der Tabelle darunter',
+  'timeline.tableDate': 'Scan',
 
   // PR Scan
   'prScan.button': 'PR Scan',
@@ -670,6 +672,8 @@ const en = {
   'timeline.legendCritical': '>70 Critical',
   'timeline.legendHigh': '>40 High',
   'timeline.legendMedium': '>10 Medium',
+  'timeline.chartLabel': 'Risk timeline over {count} scans, latest risk score {score}; all values are in the table below',
+  'timeline.tableDate': 'Scan',
 
   // PR Scan
   'prScan.button': 'PR Scan',

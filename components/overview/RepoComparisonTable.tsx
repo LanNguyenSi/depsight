@@ -55,13 +55,12 @@ const SCANNER_LABEL_KEYS = {
   deps: 'scanner.deps',
 } as const satisfies Record<ScannerKey, keyof Translations>;
 
-function scanFailureTitle(statuses: ScannerStatuses, t: Translations): string {
-  const lines = failingScanners(statuses).map((key) => {
+function scanFailureLines(statuses: ScannerStatuses, t: Translations): string[] {
+  return failingScanners(statuses).map((key) => {
     const { lastSuccessAt, error } = statuses[key];
     const last = lastSuccessAt ? new Date(lastSuccessAt).toLocaleDateString('de-DE') : '\u2013';
     return `${t[SCANNER_LABEL_KEYS[key]]}: ${error} (${t['scanner.lastSuccess']} ${last})`;
   });
-  return `${t['scanner.failing']}\n${lines.join('\n')}`;
 }
 
 export function RepoComparisonTable({ repos, onSelectRepo }: RepoComparisonTableProps) {
@@ -70,6 +69,7 @@ export function RepoComparisonTable({ repos, onSelectRepo }: RepoComparisonTable
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const PAGE_SIZE = 20;
   const [page, setPage] = useState(1);
+  const [openFailure, setOpenFailure] = useState<string | null>(null);
 
   const sorted = useMemo(() => {
     const fn = SORT_FNS[sortCol];
@@ -205,14 +205,30 @@ export function RepoComparisonTable({ repos, onSelectRepo }: RepoComparisonTable
                     ? new Date(repo.lastScannedAt).toLocaleDateString('de-DE')
                     : '\u2013'}
                   {repo.scannerStatus && failingScanners(repo.scannerStatus).length > 0 && (
-                    <span
-                      className="ml-1.5 text-red-400 font-semibold cursor-help"
-                      role="img"
-                      aria-label={scanFailureTitle(repo.scannerStatus, t)}
-                      title={scanFailureTitle(repo.scannerStatus, t)}
-                    >
-                      {'\u26A0'}
-                    </span>
+                    <>
+                      <button
+                        type="button"
+                        className="ml-1.5 min-h-6 text-red-400 font-semibold hover:text-red-300"
+                        aria-expanded={openFailure === repo.repoId}
+                        aria-label={`${t['scanner.failing']} ${failingScanners(repo.scannerStatus)
+                          .map((key) => t[SCANNER_LABEL_KEYS[key]])
+                          .join(', ')}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenFailure(openFailure === repo.repoId ? null : repo.repoId);
+                        }}
+                      >
+                        <span aria-hidden="true">{'\u26A0'}</span>{' '}
+                        {failingScanners(repo.scannerStatus).map((key) => t[SCANNER_LABEL_KEYS[key]]).join(', ')}
+                      </button>
+                      {openFailure === repo.repoId && (
+                        <ul className="mt-1 space-y-0.5 text-red-300 break-words">
+                          {scanFailureLines(repo.scannerStatus, t).map((line) => (
+                            <li key={line}>{line}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
                   )}
                 </td>
               </tr>
