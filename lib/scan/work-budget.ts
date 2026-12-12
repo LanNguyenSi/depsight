@@ -402,11 +402,13 @@ export const MAX_JSON_NESTING_DEPTH = 256;
  * `package-lock.json` read by the repo-wide resolution and by the narrow
  * override, a `package.json` read for its declarations and for the narrow
  * override's copy) is counted twice, once per parse; the memory the second
- * parse holds is the reason it is not counted once. Ten million characters of
- * the densest legitimate lock (about 26,000 containers per MiB) give it up,
- * and the 16 MiB content budget cannot admit more than about that many
- * containers of anything else, so a run over this limit is a run of dense
- * small structures; it is read up to the limit and degraded.
+ * parse holds is the reason it is not counted once. The limit sits below one
+ * million: the densest legitimate lock holds about 26,000 containers per MiB,
+ * so the 16 MiB a run reads, each parsed twice, come to 16 x 26,000 x 2 =
+ * about 832,000. A run over this limit is a run of dense small structures. The
+ * count closes on the first refusal, as the content budget does: the file that
+ * would pass the limit takes the rest of the run's room, so it is not parsed
+ * and neither is any later file with a container.
  */
 export const MAX_SCAN_JSON_CONTAINERS = 1_000_000;
 
@@ -451,7 +453,10 @@ function noteScanJsonContainersOver(ecosystem: string): void {
  * more than `containerLimit` containers, nests deeper than
  * `MAX_JSON_NESTING_DEPTH`, or would take the scanner run past
  * `MAX_SCAN_JSON_CONTAINERS`; the caller then leaves the file unparsed and
- * unread, like text that is no JSON. Outside a scanner run only the file
+ * unread, like text that is no JSON. A file refused for the scan limit
+ * takes the rest of the run's count with it (the count is raised to the
+ * limit), so every later file with a container is refused too, the way a file
+ * the content budget turned away closes the run's content. Outside a scanner run only the file
  * limits apply (the run has no count to pass).
  */
 export function jsonStructureFits(ecosystem: string, content: string, containerLimit: number): boolean {
@@ -502,7 +507,8 @@ export function jsonStructureFits(ecosystem: string, content: string, containerL
 //     content budget refused a file asks for no more file, so its requests and
 //     decodes stop there too) and the declarations it keeps. What `JSON.parse`
 //     allocates for a file within the byte limit is bounded only by the
-//     container and depth pre-pass: it holds the object graph a parse builds
-//     to a constant factor of the text the pre-pass read over, but the scalars
-//     a file holds are not counted, and they still cost what their own text
-//     costs (the strings and numbers of a root array, for instance).
+//     container and depth pre-pass, and only for the containers: object keys
+//     and other scalars are not counted. An object with many distinct keys is
+//     one container, and its parse holds about nine times the bytes of the
+//     text, so a file within the byte limit can still hold about that factor
+//     (16 such `package.json` held 187 MiB of heap with no note).

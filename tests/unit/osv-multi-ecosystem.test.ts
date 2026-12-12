@@ -1730,6 +1730,24 @@ describe('input work limits: text that made a parser take more than linear time'
       degraded: 'npm JSON containers over the scan limit: a file past 1000000 JSON containers of the scan was not read',
     },
     {
+      // A backslash escapes the next character: the quote of `"\""` does not
+      // end its string, so the containers after it are still counted.
+      shape: 'a package.json with an escaped quote in a string before an array of 300,000 empty objects',
+      files: () => ({
+        'package.json': `{"name":"app","dependencies":{"left-pad":"1.3.0"},"a":"\\"","b":[${'{},'.repeat(300_000)}0]}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'npm JSON containers over the file limit: a file with more than 100000 JSON containers was not read',
+    },
+    {
+      shape: 'a composer.json of 900 KB whose one field holds an array of 300,000 empty objects',
+      files: () => ({
+        'composer.json': `{"require":{"a/b":"1.0"},"extra":[${'{},'.repeat(300_000)}0]}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'php JSON containers over the file limit: a file with more than 100000 JSON containers was not read',
+    },
+    {
       // control: the count skips string literals, so a field that quotes a
       // template with braces is read like any other text
       shape: 'control: a package.json whose description field quotes a template with braces',
