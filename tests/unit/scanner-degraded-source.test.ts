@@ -480,6 +480,16 @@ describe('OSV source', () => {
     expectDegraded('cve', /OSV.*fetch failed/s);
   });
 
+  it('an OSV query that keeps answering a page token degrades the CVE scanner and gives no success stamp', async () => {
+    seedHealthyAtT1();
+    setGitHub(withDependency);
+    setFetch({ querybatch: jsonResponse({ results: [{ next_page_token: 'more' }] }) });
+
+    await runners.cve();
+
+    expectDegraded('cve', /OSV querybatch pages.*follow-up pages/s);
+  });
+
   it('a vulnerability whose OSV detail cannot be read degrades the CVE scanner', async () => {
     seedHealthyAtT1();
     setGitHub(withDependency);
