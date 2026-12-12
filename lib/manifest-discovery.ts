@@ -23,8 +23,11 @@ import {
   MAX_MANIFEST_FILE_BYTES,
   admitFileContent,
   createDeclarationBudget,
+  noteScanContentFull,
   noteWorkSpent,
+  scanContentHasRoom,
   scanWork,
+  spendWork,
   type DeclarationBudget,
 } from '@/lib/scan/work-budget';
 
@@ -55,6 +58,29 @@ function depth(path: string): number {
 }
 
 /**
+ * Code-point order, the order a git tree is in. A locale collation would move
+ * `B/x` behind `a/x` and fold case and accents into each other; this order only
+ * decides which of two equally deep manifests a scan reads first.
+ */
+function compareManifestPaths(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Order a manifest list the way it is read: shallowest path first (the repo
+ * level manifest wins ties) and, within one depth, by path. The depth of a path
+ * and its place in the order are properties of one path, so they are taken once
+ * per path here instead of once per comparison in the comparator: a tree walk
+ * hands over as many paths as the repository holds, and a sort makes the list's
+ * size times its log comparisons.
+ */
+function sortManifestPaths(refs: ManifestRef[]): void {
+  const ranked = refs.map((ref) => ({ ref, depth: depth(ref.path) }));
+  ranked.sort((a, b) => a.depth - b.depth || compareManifestPaths(a.ref.path, b.ref.path));
+  for (let i = 0; i < ranked.length; i++) refs[i] = ranked[i].ref;
+}
+
+/**
  * Pure: turn a flat git tree into the list of dependency manifests it contains,
  * excluding vendored/build/fixture directories. Ordered root-first (shallowest
  * paths first) so the repo-level manifest wins ties.
@@ -75,7 +101,7 @@ function collectManifestRefs(entries: TreeEntry[]): ManifestRef[] {
     if (!ecosystem) continue;
     refs.push({ path: entry.path, ecosystem });
   }
-  refs.sort((a, b) => depth(a.path) - depth(b.path) || a.path.localeCompare(b.path));
+  sortManifestPaths(refs);
   return refs;
 }
 
@@ -505,7 +531,7 @@ export async function detectEcosystem(
     const rootRefs = await probeRootManifests(octokit, owner, repo);
     const seen = new Set(refs.map((r) => r.path));
     for (const r of rootRefs) if (!seen.has(r.path)) refs.push(r);
-    refs.sort((a, b) => depth(a.path) - depth(b.path) || a.path.localeCompare(b.path));
+    sortManifestPaths(refs);
   }
 
   // A complete walk knows every lock file there is: a reader that would probe
@@ -551,7 +577,12 @@ export interface FetchedManifest {
  * it is skipped like an unreadable file and noted as degraded under `ecosystem`.
  * The files of one batch are admitted in path order once the batch is in, so
  * which file of a batch the scan limit turns away does not depend on which
- * request finished first.
+ * request finished first. A file the scan limit turns away closes the run to
+ * further content: no later batch is asked for at all (`scanContentHasRoom`),
+ * even if the count stopped short of the limit and a smaller file could still
+ * have fit. The bytes of a file are only known when it has arrived, so the
+ * other files of the batch that holds the refused one are already in, and they
+ * are refused one after the other.
  *
  * GitHub's default contents type answers a file over 1 MB with an empty body
  * (`encoding: "none"`, the real `size` beside it). That is a file over the
@@ -567,7 +598,20 @@ export async function fetchManifestContents(
 ): Promise<FetchedManifest[]> {
   const results: Array<FetchedManifest | null> = new Array(paths.length).fill(null);
   const BATCH_SIZE = 10; // bound concurrency to avoid secondary rate limits
+  let notedFull = false;
   for (let i = 0; i < paths.length; i += BATCH_SIZE) {
+    if (!scanContentHasRoom()) {
+      // The run's content budget is closed: it has taken in all it may, or a
+      // file of an earlier batch went past it. Asking for this batch would pay
+      // a request and a base64 decode for every file in it to turn them all
+      // away, so it is not asked for; which files those are depends only on the
+      // path order, as it does for a file the budget turns away inside a batch.
+      if (!notedFull) {
+        notedFull = true;
+        noteScanContentFull(ecosystem);
+      }
+      break;
+    }
     const batch = paths.slice(i, i + BATCH_SIZE);
     const bodies = await Promise.all(
       batch.map(async (path): Promise<Buffer | { oversize: number } | null> => {
@@ -2041,7 +2085,9 @@ function hasWorkspacePatterns(value: unknown): boolean {
 // independent of how deep a repository nests. Real monorepos nest members two
 // to five folders deep with short names; 16 segments and 256 characters leave
 // room for any layout a team would keep, and cap the work at a few hundred
-// million character comparisons for the largest manifest.
+// million character comparisons for the largest manifest. `memberLockKeySteps`
+// books that work against the step budget of the scanner run as well, so the
+// declarations of all its members together are bound by it too.
 export const MAX_MEMBER_FOLDER_SEGMENTS = 16;
 export const MAX_MEMBER_FOLDER_CHARS = 256;
 
@@ -2660,6 +2706,23 @@ export function workspaceMemberLockKey(packages: Record<string, unknown>, folder
 }
 
 /**
+ * The steps one `workspaceMemberLockKey` question costs: a key built and looked
+ * up for the member's folder, one for every folder above it, and the root's,
+ * each of at most the length of the member's own key (both bounds of
+ * `isMemberFolder` cap that, so the charge of one call is capped too). The
+ * callers book these against the step budget of the scanner run, so every
+ * declaration of every member shares the budget with the rest of the run
+ * instead of costing nothing: a run out of steps claims no key, which is what a
+ * folder past those bounds already means (fail closed: the declaration keeps
+ * the floor).
+ */
+function memberLockKeySteps(folder: string, key: string): number {
+  let keys = 2; // the member's own and the root's
+  for (let i = folder.indexOf('/'); i >= 0; i = folder.indexOf('/', i + 1)) keys++;
+  return keys * (folder.length + key.length + NODE_MODULES.length + 1);
+}
+
+/**
  * Index what the fetched lockfiles install, in one pass: top level, nested
  * under another package, aliased installs, and the legacy `dependencies`
  * mirror of a v2 lockfile. Every entry that names a package must yield a semver
@@ -3157,6 +3220,9 @@ function computeNarrowNpm(inputs: NarrowNpmInputs, specs: NpmSpecReader): Narrow
       const linkSatisfies = linkToMemberSatisfies(lock, g.members);
       return m.declarations.every((d) => {
         if (!d.lockRequired) return true;
+        // The lookups of a member key are work of the run: once its steps are
+        // spent the member is not locked, so the declaration keeps the floor.
+        if (!spendWork(scanWork(), memberLockKeySteps(g.folder, d.key), 'npm')) return false;
         const key = workspaceMemberLockKey(lock.packages, g.folder, d.key);
         return key !== null && lockfileListsDeclaration(lock, d, key, specs, linkSatisfies);
       });
@@ -3212,7 +3278,12 @@ function computeNarrowNpm(inputs: NarrowNpmInputs, specs: NpmSpecReader): Narrow
     }
     const lock = governingLock(m, g);
     if (!lock) return null;
-    if (g.kind === 'member' && workspaceMemberLockKey(lock.packages, g.folder, decl.key) !== topKey) return null;
+    if (g.kind === 'member') {
+      // Same budget as the lock check above: a run out of steps calls the
+      // member narrow for nothing, so nothing is added on its account.
+      if (!spendWork(scanWork(), memberLockKeySteps(g.folder, decl.key), 'npm')) return null;
+      if (workspaceMemberLockKey(lock.packages, g.folder, decl.key) !== topKey) return null;
+    }
     // A spec that is no semver range (git, file:, tag, workspace:...) is
     // satisfied by nothing, so such a declaration is never narrow.
     const version = lockVersionAt(lock, topKey, decl.key);

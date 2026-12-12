@@ -5,6 +5,8 @@ import {
   admitFileContent,
   capFileDeclarations,
   createDeclarationBudget,
+  noteScanContentFull,
+  scanContentHasRoom,
   textFits,
 } from '@/lib/scan/work-budget';
 
@@ -147,7 +149,10 @@ function parseComposerRequire(content: string): Array<[string, string]> {
  * are taken into the content budget of the scan in the order of `paths`, after
  * their batch has arrived: which lock still fits never depends on which one
  * GitHub answered first. The raw type has no size to ask for first, so a batch
- * is kept small: up to four bodies are in flight at once.
+ * is kept small: up to four bodies are in flight at once. A run whose budget
+ * has closed (it has taken the whole budget in, or a file of it was refused)
+ * asks for no later batch at all (`scanContentHasRoom`), so a closed run
+ * downloads no further lock only to refuse it, and notes the limit once.
  */
 async function fetchComposerLocks(
   octokit: Octokit,
@@ -159,6 +164,13 @@ async function fetchComposerLocks(
   const BATCH_SIZE = 4;
   type Body = { bytes: number; text: () => string };
   for (let i = 0; i < paths.length; i += BATCH_SIZE) {
+    if (!scanContentHasRoom()) {
+      // Asking for this batch would pay a request and a decode of up to
+      // 8 MiB per lock only to refuse every one of them, so it is not asked
+      // for; the note is the one the run makes when it reads no more content.
+      noteScanContentFull('php');
+      break;
+    }
     const bodies = await Promise.all(
       paths.slice(i, i + BATCH_SIZE).map(async (path): Promise<Body | null> => {
         try {

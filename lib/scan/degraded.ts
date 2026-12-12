@@ -26,6 +26,8 @@ interface Tracker {
   omitted: number;
   /** Bytes of manifest and lockfile content the run has taken in so far (`chargeScanContent`). */
   contentBytes: number;
+  /** Set once the content budget has refused a file: the run takes no more content in (`chargeScanContent`). */
+  contentFull?: boolean;
   /** Memoized whole-repository check: at most one probe per tracking scope. */
   repoCheck?: Promise<void>;
   /** Declarations the parsers of the run have read so far (`grantScanDeclarations`). */
@@ -83,17 +85,39 @@ export function noteDegraded(source: string, detail: unknown): void {
 
 /**
  * Take `bytes` of repository file content into the run's content budget.
- * False, with nothing charged, when that would take the run past `limit` bytes
- * in all; the caller then does not read the file. Always true outside a
- * tracking scope, which has no run to count for (the per-file limit of the
- * caller still applies there).
+ * False, and the run closed to further content, when that would take it past
+ * `limit` bytes in all (a file already refused counts as one refusal); the
+ * caller then does not read the file. So the run asks for nothing more after
+ * the first file that did not fit, even a small file that still would: a
+ * reader that was refused once does not request or decode what comes after.
+ * Always true outside a tracking scope, which has no run to count for (the
+ * per-file limit of the caller still applies there).
  */
 export function chargeScanContent(bytes: number, limit: number): boolean {
   const tracker = storage.getStore();
   if (!tracker) return true;
-  if (tracker.contentBytes + bytes > limit) return false;
+  if (tracker.contentFull || tracker.contentBytes + bytes > limit) {
+    tracker.contentFull = true;
+    return false;
+  }
   tracker.contentBytes += bytes;
   return true;
+}
+
+/**
+ * Can the run still take in file content? True outside a tracking scope, which
+ * has no budget, and otherwise while the bytes it has taken in are below
+ * `limit` and its budget has refused no file yet: at the limit no file with a
+ * byte of its own fits, and a refusal closes the run even when the count stops
+ * short of the limit and a smaller file could still fit (`chargeScanContent`).
+ * A reader asks this before it starts a batch of reads, so a run closed that
+ * way neither requests nor decodes what it is going to turn away anyway
+ * (`chargeScanContent` is what turns the individual file away).
+ */
+export function hasScanContentRoom(limit: number): boolean {
+  const tracker = storage.getStore();
+  if (!tracker) return true;
+  return !tracker.contentFull && tracker.contentBytes < limit;
 }
 
 /**

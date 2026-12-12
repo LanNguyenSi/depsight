@@ -99,6 +99,23 @@ describe('selectManifestPaths', () => {
     ]);
   });
 
+  // Within one depth the tie-break is by code point, the order a git tree holds:
+  // an upper case letter before a lower case one, `-` before `_`, and a letter
+  // outside ASCII after every ASCII letter. It used to be a locale collation,
+  // which folded those into each other and put `a` before `B`, `a_b` before
+  // `a-b` and `Ö` before `z`. The depth rule in front of it is unchanged, and so
+  // is the order of any two paths a collation and a code-point compare agree on.
+  it.each([
+    { paths: ['a/package.json', 'B/package.json'], order: ['B/package.json', 'a/package.json'] },
+    { paths: ['Ö/package.json', 'z/package.json'], order: ['z/package.json', 'Ö/package.json'] },
+    { paths: ['a-b/package.json', 'a_b/package.json'], order: ['a-b/package.json', 'a_b/package.json'] },
+    { paths: ['a/package.json', 'b/package.json'], order: ['a/package.json', 'b/package.json'] },
+    { paths: ['b/c/package.json', 'a/package.json'], order: ['a/package.json', 'b/c/package.json'] },
+  ])('the order of $paths is the order a git tree holds', ({ paths, order }) => {
+    const refs = selectManifestPaths(paths.map((p) => blob(p)));
+    expect(refs.map((r) => r.path)).toEqual(order);
+  });
+
   it('ignores tree entries that are not blobs', () => {
     const refs = selectManifestPaths([
       { path: 'packages', type: 'tree' },
@@ -601,7 +618,7 @@ describe('fetchManifestContents', () => {
       getContent.mockImplementation(({ path }: { path: string }) =>
         path in files
           ? Promise.resolve({ data: { content: Buffer.from(files[path]).toString('base64') } })
-          : Promise.reject(new Error('404')),
+          : Promise.reject(Object.assign(new Error('Not Found'), { status: 404 })),
       );
     const readIn = (paths: string[]) =>
       trackDegraded(() => fetchManifestContents(fakeOctokit as unknown as Octokit, 'o', 'r', paths, 'go'));
@@ -638,6 +655,114 @@ describe('fetchManifestContents', () => {
       expect(result.map((c) => c.path)).toEqual(paths.slice(0, 16));
       expect(degraded).toBe('go files over the scan size limit: a file past 16777216 bytes of content in the scan was not read');
     });
+
+    // A batch that cannot hold one readable file any more is not asked for: the
+    // run closes to further content once its budget has refused a file (or
+    // taken the 16 MiB in), and asking again would pay a request and a base64
+    // decode for every file of the batch to turn every one of them away. The
+    // size of a file is only known once it has arrived, so the batch that holds
+    // the refused file is asked for and what follows it is not. The count of
+    // requests says it, and the scan notes the limit once (the same note as the
+    // file the budget turned away, and one scan keeps one of each).
+    const FULL = 'go files over the scan size limit: a file past 16777216 bytes of content in the scan was not read';
+    const manyFiles = (big: number, extra: number, size = MIB, missing = 0) => {
+      const files: Record<string, string> = {};
+      const paths: string[] = [];
+      for (let i = 0; i < big; i++) {
+        paths.push(`m${String(i).padStart(2, '0')}/a.txt`);
+        files[`m${String(i).padStart(2, '0')}/a.txt`] = 'x'.repeat(size);
+      }
+      for (let i = 0; i < missing; i++) paths.push(`gone${i}/a.txt`);
+      for (let i = 0; i < extra; i++) {
+        paths.push(`x${String(i).padStart(2, '0')}/a.txt`);
+        files[`x${String(i).padStart(2, '0')}/a.txt`] = 'y';
+      }
+      return { files, paths };
+    };
+
+    it.each([
+      {
+        what: '16 MiB in the first two batches, 21 more files behind them',
+        size: MIB,
+        big: 16,
+        missing: 0,
+        extra: 21,
+        requests: 20,
+        kept: 16,
+        degraded: FULL,
+      },
+      {
+        what: '16 MiB filled by the last batch of the run, so every file was already asked for',
+        size: MIB,
+        big: 16,
+        missing: 0,
+        extra: 3,
+        requests: 19,
+        kept: 16,
+        degraded: FULL,
+      },
+      {
+        what: '15 MiB and 21 bytes of small files, so every batch still has room',
+        size: MIB,
+        big: 15,
+        missing: 0,
+        extra: 21,
+        requests: 36,
+        kept: 36,
+        degraded: null,
+      },
+      {
+        // The budget fills 16 bytes short of the 16 MiB, the next file does not
+        // fit and is refused mid-batch, and the batches behind it go unasked
+        // although a smaller file would still have fitted.
+        what: '22 files of one byte under 1 MiB: refused at the 17th, the last two batches not asked for',
+        size: MIB - 1,
+        big: 22,
+        missing: 0,
+        extra: 0,
+        requests: 20,
+        kept: 16,
+        degraded: FULL,
+      },
+      {
+        // The refusal happens mid-batch and closes the run, and the 1-byte file
+        // behind it in the same batch is refused too although 577,216 bytes of
+        // the budget are still free: 18 × 900,000 are taken in, and the 19th
+        // file would pass the 16 MiB by 322,784 bytes.
+        what: 'a file refused mid-batch, a 1-byte file behind it that would still fit',
+        size: 900_000,
+        big: 19,
+        missing: 0,
+        extra: 5,
+        requests: 20,
+        kept: 18,
+        degraded: FULL,
+      },
+      {
+        // The budget fills exactly at the end of a batch and no file of that
+        // batch was refused (the four paths closing it answer 404), so the only
+        // note is the one the run makes when it walks away from the next batch.
+        what: '16 MiB exactly at a batch end with no refused file in it, 5 more files behind',
+        size: MIB,
+        big: 16,
+        missing: 4,
+        extra: 5,
+        requests: 20,
+        kept: 16,
+        degraded: FULL,
+      },
+    ])(
+      '$what: $requests requests, $kept files read',
+      async ({ size, big, missing, extra, requests, kept, degraded: note }) => {
+        const { files, paths } = manyFiles(big, extra, size, missing);
+        serve(files);
+        const { value: result, degraded } = await readIn(paths);
+
+        expect(getContent).toHaveBeenCalledTimes(requests);
+        expect(result).toHaveLength(kept);
+        expect(degraded).toBe(note);
+      },
+    );
   });
 });
 

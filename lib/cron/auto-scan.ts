@@ -84,7 +84,10 @@ async function runAutoScan() {
         //    (lastScannedAt, also set by manual scans) nor a cron attempt
         //    (lastScanAttemptAt) within the current interval. The gate keys off
         //    "last touched" so a failing repo is retried at the normal cadence;
-        //    per-scanner staleness is a display concern (Repo.*ScannedAt).
+        //    per-scanner staleness is a display concern (Repo.*ScannedAt). The
+        //    attempt is written before the scanners run (step 6), so a scan that
+        //    ends the process, or one a deploy restarts, does not leave the repo
+        //    due on every cycle for ever.
         const staleThreshold = new Date(Date.now() - INTERVAL_MS);
         const repos = await prisma.repo.findMany({
           where: {
@@ -95,7 +98,7 @@ async function runAutoScan() {
               { OR: [{ lastScanAttemptAt: null }, { lastScanAttemptAt: { lt: staleThreshold } }] },
             ],
           },
-          select: { id: true, fullName: true },
+          select: { id: true, fullName: true, lastScanAttemptAt: true },
         });
 
         // 5. Skip dep scans if nothing is stale (CI already synced above)
@@ -115,6 +118,19 @@ async function runAutoScan() {
         for (const repo of repos) {
           if (rateLimited) break;
 
+          // Record the attempt before the scanners run, whatever they do with
+          // the repo afterwards: an attempt that is only written once they have
+          // answered is no attempt for a scan that ends the process, and the
+          // repo would be due for another one on every cycle. Success
+          // timestamps are written by the scanners themselves, so a repo whose
+          // scanners all threw does not look freshly scanned.
+          const previousAttemptAt = repo.lastScanAttemptAt ?? null;
+          const attemptAt = new Date();
+          await prisma.repo.update({
+            where: { id: repo.id },
+            data: { lastScanAttemptAt: attemptAt },
+          });
+
           const results = await Promise.allSettled([
             scanRepository(user.id, repo.id, user.githubToken),
             scanLicenses(user.id, repo.id, user.githubToken),
@@ -132,13 +148,16 @@ async function runAutoScan() {
             }
           }
 
-          // Record the attempt only. Success timestamps are written by the
-          // scanners themselves, so a repo whose scanners all threw does not
-          // look freshly scanned.
-          if (!rateLimited) {
-            await prisma.repo.update({
-              where: { id: repo.id },
-              data: { lastScanAttemptAt: new Date() },
+          // A rate limited batch is not counted as an attempt (one scanner of
+          // it may have finished before another was rate limited, but the repo
+          // did not go through), so it goes back to the value it had and is due
+          // again on the next cycle, as it was before this one. The write names
+          // this run's timestamp in its `where`: an attempt another process
+          // wrote in the meantime is newer, does not match, and stays.
+          if (rateLimited) {
+            await prisma.repo.updateMany({
+              where: { id: repo.id, lastScanAttemptAt: attemptAt },
+              data: { lastScanAttemptAt: previousAttemptAt },
             });
           }
         }

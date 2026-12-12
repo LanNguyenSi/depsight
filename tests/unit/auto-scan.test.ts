@@ -22,6 +22,7 @@ const {
   userFindMany,
   repoFindMany,
   repoUpdate,
+  repoUpdateMany,
   repoAggregate,
   getUserReposMock,
   syncUserReposMock,
@@ -33,6 +34,7 @@ const {
   userFindMany: vi.fn(),
   repoFindMany: vi.fn(),
   repoUpdate: vi.fn(),
+  repoUpdateMany: vi.fn(),
   repoAggregate: vi.fn(),
   getUserReposMock: vi.fn(),
   syncUserReposMock: vi.fn(),
@@ -48,7 +50,7 @@ const {
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     user: { findMany: userFindMany },
-    repo: { findMany: repoFindMany, update: repoUpdate, aggregate: repoAggregate },
+    repo: { findMany: repoFindMany, update: repoUpdate, updateMany: repoUpdateMany, aggregate: repoAggregate },
   },
 }));
 vi.mock('@/lib/github', () => ({ getUserRepos: getUserReposMock }));
@@ -82,6 +84,7 @@ beforeEach(() => {
   userFindMany.mockReset();
   repoFindMany.mockReset();
   repoUpdate.mockReset();
+  repoUpdateMany.mockReset();
   repoAggregate.mockReset();
   getUserReposMock.mockReset();
   syncUserReposMock.mockReset();
@@ -97,6 +100,7 @@ beforeEach(() => {
   syncAllUserReposMock.mockResolvedValue({ reposSucceeded: 0, totalRunsIngested: 0 });
   repoFindMany.mockResolvedValue([]);
   repoUpdate.mockResolvedValue({});
+  repoUpdateMany.mockResolvedValue({ count: 1 });
   // Default: the last run is long ago, so the startup run is due.
   repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-06-01T00:00:00Z', scanned: '2026-06-01T00:00:00Z' }));
 
@@ -131,7 +135,7 @@ describe('auto-scan — scan selection', () => {
           { OR: [{ lastScanAttemptAt: null }, { lastScanAttemptAt: { lt: new Date('2026-07-01T11:00:10.000Z') } }] },
         ],
       },
-      select: { id: true, fullName: true },
+      select: { id: true, fullName: true, lastScanAttemptAt: true },
     });
   });
 
@@ -160,9 +164,72 @@ describe('auto-scan — scan selection', () => {
     expect(scanRepositoryMock).toHaveBeenCalledWith('user-1', 'repo-1', 'tok-abc');
     expect(scanLicensesMock).toHaveBeenCalledWith('user-1', 'repo-1', 'tok-abc');
     expect(scanDependenciesMock).toHaveBeenCalledWith('user-1', 'repo-1', 'tok-abc');
+    expect(repoUpdate).toHaveBeenCalledTimes(1);
     expect(repoUpdate).toHaveBeenCalledWith({
       where: { id: 'repo-1' },
       data: { lastScanAttemptAt: new Date('2026-07-01T12:00:10.000Z') },
+    });
+    // The attempt is written first, so a scan that ends the process (an out of
+    // memory kill, a restart in the middle of a deploy) still counts as one for
+    // the due-gate.
+    expect(repoUpdate.mock.invocationCallOrder[0]).toBeLessThan(scanRepositoryMock.mock.invocationCallOrder[0]);
+  });
+});
+
+describe('auto-scan — the attempt when the scanners fail', () => {
+  it('a scanner that throws leaves the attempt of that repo standing', async () => {
+    repoFindMany.mockResolvedValue([{ id: 'repo-1', fullName: 'acme/repo-1', lastScanAttemptAt: null }]);
+    scanRepositoryMock.mockRejectedValue(new Error('CVE scan exploded'));
+    scanLicensesMock.mockResolvedValue({ scanId: 'lic-1' });
+    scanDependenciesMock.mockResolvedValue({ scanId: 'dep-1' });
+    const { startAutoScan } = await loadFreshModule();
+
+    startAutoScan();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // One write, the attempt: a scanner that throws is no rate limit, so nothing
+    // is put back, and the repo is due again on the next interval only.
+    expect(repoUpdate).toHaveBeenCalledTimes(1);
+    expect(repoUpdate).toHaveBeenCalledWith({
+      where: { id: 'repo-1' },
+      data: { lastScanAttemptAt: new Date('2026-07-01T12:00:10.000Z') },
+    });
+  });
+
+  // A rate limited batch is not an attempt (one of its scanners may have
+  // finished before another was rate limited, but the repo did not go
+  // through): the value the repo had is put back. Each row is what the repo's
+  // `lastScanAttemptAt` was before the cycle, and which of those wins the row
+  // states (the old value, never the timestamp of the run that was rate
+  // limited). The put-back names that timestamp in its `where`: only an
+  // attempt equal to it is put back, so a newer attempt written to the repo by
+  // another process in the meantime does not match and stays.
+  it.each([
+    { what: 'no attempt ever', before: null, restored: null },
+    {
+      what: 'an attempt from an earlier cycle',
+      before: new Date('2026-07-01T11:00:10.000Z'),
+      restored: new Date('2026-07-01T11:00:10.000Z'),
+    },
+  ])('rate limited after $what: the repo keeps that value', async ({ before, restored }) => {
+    repoFindMany.mockResolvedValue([{ id: 'repo-1', fullName: 'acme/repo-1', lastScanAttemptAt: before }]);
+    scanRepositoryMock.mockRejectedValue(new Error('API rate limit exceeded'));
+    scanLicensesMock.mockRejectedValue(new Error('API rate limit exceeded'));
+    scanDependenciesMock.mockRejectedValue(new Error('API rate limit exceeded'));
+    const { startAutoScan } = await loadFreshModule();
+
+    startAutoScan();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // The attempt of this cycle is written, then put back by a conditional
+    // write that only touches a row still holding that very timestamp.
+    const attemptAt = new Date('2026-07-01T12:00:10.000Z');
+    expect(repoUpdate).toHaveBeenCalledTimes(1);
+    expect(repoUpdate).toHaveBeenCalledWith({ where: { id: 'repo-1' }, data: { lastScanAttemptAt: attemptAt } });
+    expect(repoUpdateMany).toHaveBeenCalledTimes(1);
+    expect(repoUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'repo-1', lastScanAttemptAt: attemptAt },
+      data: { lastScanAttemptAt: restored },
     });
   });
 });
@@ -194,6 +261,9 @@ describe('auto-scan — failure handling: one repo must not abort the others', (
     // Both repos were attempted — the failure on repo-fail did not stop repo-ok.
     expect(scanRepositoryMock).toHaveBeenCalledWith('user-1', 'repo-fail', 'tok-abc');
     expect(scanRepositoryMock).toHaveBeenCalledWith('user-1', 'repo-ok', 'tok-abc');
+    // One attempt per repo, and both stand: a scanner that throws is no rate
+    // limit, so nothing is put back.
+    expect(repoUpdate).toHaveBeenCalledTimes(2);
     expect(repoUpdate).toHaveBeenCalledWith({
       where: { id: 'repo-ok' },
       data: { lastScanAttemptAt: new Date('2026-07-01T12:00:10.000Z') },
@@ -216,7 +286,17 @@ describe('auto-scan — failure handling: one repo must not abort the others', (
     // repo-a was attempted, repo-b was not (loop broke on rate limit).
     expect(scanRepositoryMock).toHaveBeenCalledTimes(1);
     expect(scanRepositoryMock).toHaveBeenCalledWith('user-1', 'repo-a', 'tok-abc');
-    expect(repoUpdate).not.toHaveBeenCalled();
+    // repo-a's attempt was written before its scanners ran and put back (named
+    // by its timestamp) when the run was rate limited; repo-b was never
+    // written to at all.
+    expect(repoUpdate).toHaveBeenCalledTimes(1);
+    expect(repoUpdateMany).toHaveBeenCalledTimes(1);
+    expect(repoUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'repo-a', lastScanAttemptAt: new Date('2026-07-01T12:00:10.000Z') },
+      data: { lastScanAttemptAt: null },
+    });
+    const writtenIds = repoUpdate.mock.calls.map(([args]) => (args as { where: { id: string } }).where.id);
+    expect(writtenIds).toEqual(['repo-a']);
   });
 
   it('a user-level fatal error (getUserRepos throws) is caught and does not abort the whole run', async () => {
