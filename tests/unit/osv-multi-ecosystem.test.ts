@@ -114,8 +114,12 @@ interface PagingOptions {
   followUpStatus?: number;
   /** Each page of a `pages` query names a next page, however many were asked for. */
   endless?: boolean;
-  /** The `next_page_token` of a `pages` query, as the stub sends it. */
+  /** The `next_page_token` of a `pages` query, as the stub sends it; `null` is sent as an explicit null. */
   token?: unknown;
+  /** A follow-up request answers 200 with this body instead of its pages. */
+  followUpBody?: unknown;
+  /** A follow-up request answers fewer results than queries were sent (none). */
+  shortFollowUp?: boolean;
 }
 
 /**
@@ -151,8 +155,15 @@ function stubOsv(hits: Record<string, string> = {}, failEcosystem?: string, pagi
         if (failEcosystem && body.queries.some((q) => q.package.ecosystem === failEcosystem)) {
           return { ok: false, status: 503, json: async () => ({}) };
         }
-        if (paging.followUpStatus && body.queries.some((q) => q.page_token !== undefined)) {
+        const isFollowUp = body.queries.some((q) => q.page_token !== undefined);
+        if (paging.followUpStatus && isFollowUp) {
           return { ok: false, status: paging.followUpStatus, json: async () => ({}) };
+        }
+        if (paging.followUpBody !== undefined && isFollowUp) {
+          return { ok: true, json: async () => paging.followUpBody };
+        }
+        if (paging.shortFollowUp && isFollowUp) {
+          return { ok: true, json: async () => ({ results: [] }) };
         }
         return {
           ok: true,
@@ -166,7 +177,7 @@ function stubOsv(hits: Record<string, string> = {}, failEcosystem?: string, pagi
                 const more = paging.endless || n < list.length - 1;
                 return {
                   vulns: ids.map((id) => ({ id })),
-                  ...(more ? { next_page_token: paging.token ?? `page-${n + 1}` } : {}),
+                  ...(more ? { next_page_token: 'token' in paging ? paging.token : `page-${n + 1}` } : {}),
                 };
               }
               const id = hits[`${key}@${q.version}`] ?? hits[key];
@@ -469,27 +480,36 @@ describe('OSV querybatch pages', () => {
     expect(degraded).toBeNull();
   });
 
-  it.each(['lodash', 'express'])(
-    'asks again for the paged query only (%s), with its package, version and the page token, and the page lands on that dep',
-    async (paged) => {
+  it.each([
+    { paged: 'lodash', pages: [['GHSA-paged-1'], ['GHSA-paged-2']] },
+    { paged: 'express', pages: [['GHSA-paged-1'], ['GHSA-paged-2']] },
+    // Only the second dep of the chunk is paged, over three pages: the third
+    // request must still name that dep, not the first of the chunk.
+    { paged: 'express', pages: [['GHSA-paged-1'], ['GHSA-paged-2'], ['GHSA-paged-3']] },
+  ])(
+    'asks again for the paged query only ($paged, $pages.length pages), with its package, version and the page token, and the pages land on that dep',
+    async ({ paged, pages }) => {
       const other = paged === 'lodash' ? 'express' : 'lodash';
       const osv = stubOsv({ [`npm:${other}`]: 'GHSA-other' }, undefined, {
-        pages: { [`npm:${paged}`]: [['GHSA-paged-1'], ['GHSA-paged-2']] },
+        pages: { [`npm:${paged}`]: pages },
       });
       const { value } = await scan(NPM_TWO);
 
+      expect(osv.requests).toHaveLength(pages.length);
       expect(osv.requests[0].queries.every((q) => q.page_token === undefined)).toBe(true);
       expect(osv.requests[0].queries).toHaveLength(2);
-      expect(osv.requests[1].queries).toEqual([
-        {
-          version: paged === 'lodash' ? '4.17.20' : '4.18.0',
-          package: { name: paged, ecosystem: 'npm' },
-          page_token: 'page-1',
-        },
-      ]);
+      for (let k = 1; k < pages.length; k++) {
+        expect(osv.requests[k].queries).toEqual([
+          {
+            version: paged === 'lodash' ? '4.17.20' : '4.18.0',
+            package: { name: paged, ecosystem: 'npm' },
+            page_token: `page-${k}`,
+          },
+        ]);
+      }
       const byPackage = (name: string) =>
         value.advisories.filter((a) => a.packageName === name).map((a) => a.ghsaId).sort();
-      expect(byPackage(paged)).toEqual(['GHSA-paged-1', 'GHSA-paged-2']);
+      expect(byPackage(paged)).toEqual(pages.flat().sort());
       expect(byPackage(other)).toEqual(['GHSA-other']);
     },
   );
@@ -521,6 +541,31 @@ describe('OSV querybatch pages', () => {
       requestCount: 1,
       degradedLine:
         'OSV querybatch pages: a page or page token in an unexpected form, the rest of a query was not read',
+    },
+    {
+      name: 'a follow-up page with fewer results than queries sent degrades the scan',
+      paging: { shortFollowUp: true },
+      requestCount: 2,
+      degradedLine:
+        'OSV querybatch pages: a page or page token in an unexpected form, the rest of a query was not read',
+    },
+    {
+      name: 'a follow-up body whose results is an object degrades the scan',
+      paging: { followUpBody: { results: {} } },
+      requestCount: 2,
+      degradedLine: 'OSV querybatch pages: a response in an unexpected form',
+    },
+    {
+      name: 'a follow-up body whose results is a long string degrades the scan',
+      paging: { followUpBody: { results: 'x'.repeat(50) } },
+      requestCount: 2,
+      degradedLine: 'OSV querybatch pages: a response in an unexpected form',
+    },
+    {
+      name: 'a null page token ends the query without degrading the scan',
+      paging: { token: null },
+      requestCount: 1,
+      degradedLine: null,
     },
   ])('$name', async ({ paging, requestCount, degradedLine }) => {
     const osv = stubOsv({}, undefined, {

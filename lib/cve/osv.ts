@@ -1107,12 +1107,13 @@ const CHUNK_SIZE = 1000;
 const TIMEOUT_MS = 12_000;
 // Parallel vuln-detail requests.
 const CONCURRENCY = 8;
-// OSV pages a query that matches more than 1000 vulnerabilities (and a batch
-// that matches more than 3000 in all): the result carries a `next_page_token`
-// and the rest is read by asking again with `page_token`. A batch is followed
-// for at most this many pages after the first; a query still paged past that is
-// cut and the scan is noted as degraded. A page holds up to 1000 vulnerabilities
-// of a query, so the limit is far above what a real package reaches.
+// OSV pages a query whose result is large (more than 1000 vulnerabilities for a
+// query, more than 3000 for a batch in all): the result carries a
+// `next_page_token` and the rest is read by asking again with `page_token`. A
+// page is not always 1000 vulnerabilities: OSV also cuts a page by time (after
+// about 20 seconds) and can answer a page that holds only a token. The limit
+// bounds the follow-up requests per chunk; a query still paged past it is cut
+// and the scan is noted as degraded.
 const MAX_FOLLOW_UP_PAGES = 10;
 
 interface OsvQueryResult {
@@ -1189,8 +1190,9 @@ async function postFollowUpPage(queries: unknown[]): Promise<OsvQueryResult[]> {
       signal: controller.signal,
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const parsed = (await resp.json()) as { results?: OsvQueryResult[] };
-    return parsed.results ?? [];
+    const parsed = (await resp.json()) as { results?: unknown };
+    if (!Array.isArray(parsed.results)) throw new Error('a response in an unexpected form');
+    return parsed.results as OsvQueryResult[];
   } finally {
     clearTimeout(timeoutId);
   }
