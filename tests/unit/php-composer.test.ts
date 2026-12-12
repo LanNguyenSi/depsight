@@ -254,6 +254,48 @@ describe('composer.lock byte limit', () => {
   });
 });
 
+// The run-wide content budget (16 MiB) closes the lock reads too, like it
+// closes the manifest reads: a run that has taken the budget in, or whose
+// budget has refused a file, asks for no composer.lock at all
+// (`scanContentHasRoom` before each batch of `fetchComposerLocks`) instead of
+// downloading every lock raw, up to 8 MiB each, only to refuse it. The note is
+// the one scan-limit note, whether the budget filled exactly or a refusal
+// closed it while bytes were still free.
+describe('composer.lock and the scan content budget', () => {
+  const MIB = 1_048_576;
+  const FULL = 'php files over the scan size limit: a file past 16777216 bytes of content in the scan was not read';
+  const manifestOf = (bytes: number) => {
+    const text = composerJson({ 'acme/lib': '^1.0' });
+    return text + ' '.repeat(bytes - Buffer.byteLength(text));
+  };
+
+  const rows = [
+    { what: 'taken in exactly by 16 manifests of 1 MiB', sizes: Array(16).fill(MIB) },
+    { what: 'closed by a refused file with 148,576 bytes still free', sizes: [...Array(15).fill(MIB), 900_000, 200_000] },
+  ];
+  it.each(rows)('the budget $what: no lock is asked for, the floors stand, the limit is noted once', async ({ sizes }) => {
+    const files: Record<string, string> = {};
+    const manifestPaths: string[] = [];
+    const observedLocks: string[] = [];
+    sizes.forEach((size, i) => {
+      const dir = `svc-${String(i).padStart(2, '0')}`;
+      manifestPaths.push(`${dir}/composer.json`);
+      observedLocks.push(`${dir}/composer.lock`);
+      files[`${dir}/composer.json`] = manifestOf(size);
+      // a real lock beside every manifest: asked for only if the stop is gone
+      files[`${dir}/composer.lock`] = lock({ 'acme/lib': '1.4.2' });
+    });
+    const { octokit, calls } = fakeOctokit(files);
+    const { value: deps, degraded } = await trackDegraded(() =>
+      collectPhpDepsResolved(octokit, 'o', 'r', manifestPaths, observedLocks),
+    );
+
+    expect(lockCalls(calls)).toEqual([]);
+    expect(deps).toEqual([{ name: 'acme/lib', version: '1.0' }]);
+    expect(degraded).toBe(FULL);
+  });
+});
+
 describe('which composer.lock files are read', () => {
   const N = 4;
   const dirs = Array.from({ length: N }, (_, i) => `svc-${i}`);

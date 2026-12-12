@@ -725,6 +725,20 @@ describe('fetchManifestContents', () => {
         degraded: FULL,
       },
       {
+        // The refusal happens mid-batch and closes the run, and the 1-byte file
+        // behind it in the same batch is refused too although 577,216 bytes of
+        // the budget are still free: 18 × 900,000 are taken in, and the 19th
+        // file would pass the 16 MiB by 322,784 bytes.
+        what: 'a file refused mid-batch, a 1-byte file behind it that would still fit',
+        size: 900_000,
+        big: 19,
+        missing: 0,
+        extra: 5,
+        requests: 20,
+        kept: 18,
+        degraded: FULL,
+      },
+      {
         // The budget fills exactly at the end of a batch and no file of that
         // batch was refused (the four paths closing it answer 404), so the only
         // note is the one the run makes when it walks away from the next batch.
