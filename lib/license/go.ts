@@ -9,7 +9,10 @@ import type { LicenseEntry } from './detector';
  *
  * Documented limitation: Go module license detection is unreliable without
  * HTML scraping of pkg.go.dev or similar services. All packages are returned
- * with license: 'UNKNOWN' and needsReview: true for manual review.
+ * with license: 'UNKNOWN' and needsReview: true for manual review. This
+ * scanner reads no license text from any registry, so the license text limit
+ * of `work-budget.ts` (which bounds the registry text every other ecosystem
+ * stores and classifies) has nothing to bound here.
  */
 export async function scanGoLicenses(
   accessToken: string,

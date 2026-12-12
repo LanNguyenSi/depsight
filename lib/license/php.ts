@@ -1,6 +1,7 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPhpDeps } from '@/lib/manifests/php';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { boundedLicenseText } from '@/lib/scan/work-budget';
 import type { LicenseEntry } from './detector';
 import { classifyLicense } from './classifier';
 import {
@@ -78,11 +79,13 @@ export async function scanPhpLicenses(
             return;
           }
 
-          // License from the latest version entry (first in array)
+          // License from the latest version entry (first in array), bounded
+          // before the classifier and the entry (see work-budget.ts).
           const licenseArray = packageVersions[0].license;
-          const detectedLicense = licenseArray && licenseArray.length > 0
-            ? licenseArray[0]
-            : 'UNKNOWN';
+          const detectedLicense = boundedLicenseText(
+            'php',
+            licenseArray && licenseArray.length > 0 ? licenseArray[0] : 'UNKNOWN',
+          );
           const classification = classifyLicense(detectedLicense);
 
           licenses.push({

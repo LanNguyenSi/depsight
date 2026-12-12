@@ -7,6 +7,7 @@ import {
 } from '@/lib/manifest-discovery';
 import { noteDegraded } from '@/lib/scan/degraded';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { boundedLicenseText } from '@/lib/scan/work-budget';
 import {
   fetchRegistryBody,
   NPM_LATEST_MAX_BYTES,
@@ -101,7 +102,9 @@ export async function detectLicenses(
               );
               if (latestBody !== null) {
                 const data = JSON.parse(latestBody) as { license?: string };
-                const detectedLicense = data.license ?? 'UNKNOWN';
+                // Bounded before the classifier and the entry: the registry
+                // text is arbitrary published text (see work-budget.ts).
+                const detectedLicense = boundedLicenseText('npm', data.license ?? 'UNKNOWN');
                 const classification = classifyLicense(detectedLicense);
                 licenses.push({
                   ...entry,

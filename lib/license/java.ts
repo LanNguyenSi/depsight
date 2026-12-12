@@ -2,6 +2,7 @@ import { createGitHubClient } from '@/lib/github';
 import { collectJavaDeps } from '@/lib/manifests/java';
 import { readTagSpan } from '@/lib/manifests/xml-tag';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { boundedLicenseText } from '@/lib/scan/work-budget';
 import type { LicenseEntry } from './detector';
 import {
   COPYLEFT_CLASSIFICATION,
@@ -122,7 +123,9 @@ export async function scanJavaLicenses(
             return;
           }
 
-          const licenseName = parseLicenseFromPom(pomXml);
+          // Bounded before the full-name matching and the entry: a pom is
+          // arbitrary published text (see work-budget.ts).
+          const licenseName = boundedLicenseText('java', parseLicenseFromPom(pomXml));
           const classification = classifyJavaLicense(licenseName);
 
           results.push({

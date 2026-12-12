@@ -2,6 +2,7 @@ import type { DependencyInfo } from './age-checker';
 import { createGitHubClient } from '@/lib/github';
 import { collectGoDeps } from '@/lib/manifests/go';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { textFits } from '@/lib/scan/work-budget';
 import { fetchRegistryBody, GO_PROXY_MAX_BYTES, REGISTRY_TIMEOUT_MS } from './registry-fetch';
 
 interface GoProxyVersionInfo {
@@ -27,35 +28,58 @@ function parseVersion(v: string): [number, number, number] {
  * The list is NOT guaranteed to be sorted. Pre-releases (versions containing
  * '-', including pseudo-versions like v0.0.0-20210101120000-abcdef012345) and
  * '+incompatible' suffixes are excluded when at least one clean stable version
- * exists. If only pre-release/pseudo versions are present the last element is
+ * exists. If only pre-release/pseudo versions are present the last of them is
  * returned (previous behaviour). Empty input returns ''.
+ *
+ * A version over `MAX_VERSION_CHARS` is none the picker could answer about
+ * (the length limit every ecosystem's parser hands on, and the one the Go
+ * module reader applies to go.mod requires): it is left out of both the stable
+ * and the pre-release list, once per entry, and the scan is noted as degraded
+ * (`textFits`). The highest version is then picked by parsing each remaining
+ * version exactly once: the best so far keeps its parsed form, so one pass
+ * over the list costs one parse per entry, not one per comparison.
  */
 export function pickLatestGoVersion(versions: string[]): string {
   if (versions.length === 0) return '';
 
-  const stable = versions.filter((v) => !v.includes('-') && !v.includes('+'));
+  const usable = versions.filter((v) => textFits('go', 'version', v));
+  if (usable.length === 0) return '';
+
+  const stable = usable.filter((v) => !v.includes('-') && !v.includes('+'));
 
   if (stable.length === 0) {
-    // No stable versions — fall back to the last element (original behaviour).
-    // Known limitation: if the list consists entirely of '+incompatible' entries
-    // the true semantic maximum may differ; distinguishing that case is a follow-up.
-    return versions[versions.length - 1];
+    // No stable versions — fall back to the last usable element (original
+    // behaviour). Known limitation: if the list consists entirely of
+    // '+incompatible' entries the true semantic maximum may differ;
+    // distinguishing that case is a follow-up.
+    return usable[usable.length - 1];
   }
 
-  return stable.reduce((best, v) => {
-    const [bMaj, bMin, bPat] = parseVersion(best);
-    const [vMaj, vMin, vPat] = parseVersion(v);
+  let best = stable[0];
+  let bestParsed = parseVersion(best);
+  for (let i = 1; i < stable.length; i++) {
+    const parsed = parseVersion(stable[i]);
+    const [vMaj, vMin, vPat] = parsed;
+    const [bMaj, bMin, bPat] = bestParsed;
     if (
       vMaj > bMaj ||
       (vMaj === bMaj && vMin > bMin) ||
       (vMaj === bMaj && vMin === bMin && vPat > bPat)
     ) {
-      return v;
+      best = stable[i];
+      bestParsed = parsed;
     }
-    return best;
-  });
+  }
+  return best;
 }
 
+/**
+ * Both inputs are inside `MAX_VERSION_CHARS` before this parses them: the
+ * installed version comes from the go.mod reader, which applies `textFits`,
+ * and the latest one from `pickLatestGoVersion`, which leaves over-long list
+ * entries out. So a version too long to parse never reaches `parseVersion`
+ * here.
+ */
 function classifyStatus(
   installed: string,
   latest: string,

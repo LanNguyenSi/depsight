@@ -1,6 +1,7 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectRustDeps } from '@/lib/manifests/rust';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { boundedLicenseText } from '@/lib/scan/work-budget';
 import type { LicenseEntry } from './detector';
 import { classifyLicense, type LicenseClassification } from './classifier';
 import {
@@ -113,7 +114,9 @@ export async function scanRustLicenses(
 
           const data = JSON.parse(responseBody) as CrateData;
           const latestVersion = data.versions.length > 0 ? data.versions[0] : undefined;
-          const spdxLicense = latestVersion?.license ?? 'UNKNOWN';
+          // Bounded before the dual-license reduction and the entry: a crate
+          // can publish any string here (see work-budget.ts).
+          const spdxLicense = boundedLicenseText('rust', latestVersion?.license ?? 'UNKNOWN');
           const resolved = resolveRustLicense(spdxLicense);
 
           licenses.push({

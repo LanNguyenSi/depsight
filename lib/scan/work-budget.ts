@@ -232,6 +232,41 @@ export function textFits(ecosystem: string, kind: TextKind, value: unknown, limi
 }
 
 /**
+ * Longest license text a registry hands on, as the license scan stores it.
+ * A published license field is arbitrary text (npm once allowed a whole
+ * license block as a string, and PyPI accepts free text of any length), and
+ * the scan uses it as an object key and stores it three times per entry (a
+ * row, the scan's JSON payload and the summary key), so its length multiplies
+ * into the key hashing, the dedupe and the payload of every entry that shares
+ * it; V8 hashes a string of more than 16,383 characters by its length alone,
+ * so equally long texts collide in every object. A real license identifier is
+ * a few dozen characters. Past the limit the text is kept truncated, unlike a
+ * name or a version, which is never cut: a cut version would be another
+ * version, while a cut license text still says which license it spells out,
+ * and the scan is noted as degraded so the shortening is not read silently.
+ */
+export const MAX_LICENSE_TEXT_CHARS = 256;
+
+/**
+ * The license text `ecosystem` read from its registry, as the scan stores
+ * and classifies it: `text` itself up to `MAX_LICENSE_TEXT_CHARS` characters
+ * (a value of another shape, whose `length` no string comparison passes,
+ * passes through untouched for the caller to reject), the first that many
+ * characters of a longer one, noted as degraded with the ecosystem and the
+ * limit, never the text. Call it where the registry text enters, before any
+ * preparation and before the classifier runs, so the classification, the
+ * stored entry and the summary key all see one bounded text.
+ */
+export function boundedLicenseText(ecosystem: string, text: string): string {
+  if (!(text.length > MAX_LICENSE_TEXT_CHARS)) return text;
+  noteDegraded(
+    `${ecosystem} license texts`,
+    `over ${MAX_LICENSE_TEXT_CHARS} characters, stored truncated`,
+  );
+  return text.slice(0, MAX_LICENSE_TEXT_CHARS);
+}
+
+/**
  * Steps of pairwise work in one scanner run, over all ecosystems: a workspace
  * pattern tested against a directory (one step per character compared and one
  * per pattern tried), a version requirement tested against a locked version
