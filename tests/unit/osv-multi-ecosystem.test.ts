@@ -103,23 +103,47 @@ interface Query {
   version: string;
 }
 
+interface PagingOptions {
+  /**
+   * `ecosystem:name` -> the vuln ids of each page of that query. A query with
+   * more than one page answers `next_page_token` on every page but the last,
+   * and a request with `page_token` gets the page the token names.
+   */
+  pages?: Record<string, string[][]>;
+  /** A follow-up request (one with a `page_token`) answers this HTTP status. */
+  followUpStatus?: number;
+  /** Each page of a `pages` query names a next page, however many were asked for. */
+  endless?: boolean;
+  /** The `next_page_token` of a `pages` query, as the stub sends it. */
+  token?: unknown;
+}
+
 /**
  * Stub `fetch`: records every querybatch query and vuln-detail request.
  * `hits` maps `ecosystem:name` to the vuln id OSV reports for it;
- * `failEcosystem` makes the querybatch for that OSV ecosystem answer 503.
+ * `failEcosystem` makes the querybatch for that OSV ecosystem answer 503;
+ * `paging` adds queries whose results arrive over several pages.
  */
-function stubOsv(hits: Record<string, string> = {}, failEcosystem?: string) {
+function stubOsv(hits: Record<string, string> = {}, failEcosystem?: string, paging: PagingOptions = {}) {
   const queries: Query[] = [];
   const batches: number[] = [];
   const detailIds: string[] = [];
+  const requests: Array<{ queries: Array<{ package: { name: string; ecosystem: string }; version: string; page_token?: string }> }> = [];
+  const pages = paging.pages ?? {};
+  const ownerOf = (id: string): string => {
+    const paged = Object.entries(pages).find(([, list]) => list.some((ids) => ids.includes(id)));
+    if (paged) return paged[0];
+    return Object.entries(hits)
+      .find(([, v]) => v === id)![0]
+      .replace(/@[^@/]*$/, '');
+  };
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: { body?: string }) => {
       const u = String(url);
       if (u.includes('querybatch')) {
-        const body = JSON.parse(init!.body!) as {
-          queries: Array<{ package: { name: string; ecosystem: string }; version: string }>;
-        };
+        const body = JSON.parse(init!.body!) as (typeof requests)[number];
+        requests.push(body);
         batches.push(body.queries.length);
         for (const q of body.queries) {
           queries.push({ ecosystem: q.package.ecosystem, name: q.package.name, version: q.version });
@@ -127,11 +151,24 @@ function stubOsv(hits: Record<string, string> = {}, failEcosystem?: string) {
         if (failEcosystem && body.queries.some((q) => q.package.ecosystem === failEcosystem)) {
           return { ok: false, status: 503, json: async () => ({}) };
         }
+        if (paging.followUpStatus && body.queries.some((q) => q.page_token !== undefined)) {
+          return { ok: false, status: paging.followUpStatus, json: async () => ({}) };
+        }
         return {
           ok: true,
           json: async () => ({
             results: body.queries.map((q) => {
               const key = `${q.package.ecosystem}:${q.package.name}`;
+              const list = pages[key];
+              if (list) {
+                const n = q.page_token === undefined ? 0 : Number(q.page_token.replace('page-', ''));
+                const ids = list[Math.min(n, list.length - 1)];
+                const more = paging.endless || n < list.length - 1;
+                return {
+                  vulns: ids.map((id) => ({ id })),
+                  ...(more ? { next_page_token: paging.token ?? `page-${n + 1}` } : {}),
+                };
+              }
               const id = hits[`${key}@${q.version}`] ?? hits[key];
               return id ? { vulns: [{ id }] } : {};
             }),
@@ -140,11 +177,7 @@ function stubOsv(hits: Record<string, string> = {}, failEcosystem?: string) {
       }
       const id = decodeURIComponent(u.split('/vulns/')[1]);
       detailIds.push(id);
-      const [ecosystem, name] = Object.entries(hits)
-        .find(([, v]) => v === id)![0]
-        .replace(/@[^@/]*$/, '')
-        .split(/:(.*)/s)
-        .slice(0, 2);
+      const [ecosystem, name] = ownerOf(id).split(/:(.*)/s).slice(0, 2);
       return {
         ok: true,
         json: async () => ({
@@ -161,7 +194,7 @@ function stubOsv(hits: Record<string, string> = {}, failEcosystem?: string) {
       };
     }),
   );
-  return { queries, batches, detailIds };
+  return { queries, batches, detailIds, requests };
 }
 
 async function scan(scenario: Scenario) {
@@ -406,6 +439,109 @@ describe('OSV channel covers every supported ecosystem of a repo', () => {
     expect(degraded).toContain('OSV querybatch: HTTP 503');
     expect(degraded).not.toContain('(npm)');
     expect(value.advisories.map((a) => a.packageName)).toEqual(['symfony/http-kernel']);
+  });
+});
+
+describe('OSV querybatch pages', () => {
+  const NPM_ONE = { files: { 'package.json': pkg({ lodash: '4.17.20' }) } };
+  const NPM_TWO = { files: { 'package.json': pkg({ lodash: '4.17.20', express: '4.18.0' }) } };
+
+  it.each([
+    {
+      name: 'a second page is read and both pages are reported',
+      pages: [['GHSA-page-1'], ['GHSA-page-2']],
+      ids: ['GHSA-page-1', 'GHSA-page-2'],
+      requestCount: 2,
+    },
+    {
+      name: 'a chain of three pages is followed to its end',
+      pages: [['GHSA-page-1'], ['GHSA-page-2'], ['GHSA-page-3']],
+      ids: ['GHSA-page-1', 'GHSA-page-2', 'GHSA-page-3'],
+      requestCount: 3,
+    },
+  ])('$name', async ({ pages, ids, requestCount }) => {
+    const osv = stubOsv({}, undefined, { pages: { 'npm:lodash': pages } });
+    const { value, degraded } = await scan(NPM_ONE);
+
+    expect(value.advisories.map((a) => a.ghsaId).sort()).toEqual([...ids].sort());
+    expect(value.advisories.every((a) => a.packageName === 'lodash')).toBe(true);
+    expect(osv.requests).toHaveLength(requestCount);
+    expect(degraded).toBeNull();
+  });
+
+  it.each(['lodash', 'express'])(
+    'asks again for the paged query only (%s), with its package, version and the page token, and the page lands on that dep',
+    async (paged) => {
+      const other = paged === 'lodash' ? 'express' : 'lodash';
+      const osv = stubOsv({ [`npm:${other}`]: 'GHSA-other' }, undefined, {
+        pages: { [`npm:${paged}`]: [['GHSA-paged-1'], ['GHSA-paged-2']] },
+      });
+      const { value } = await scan(NPM_TWO);
+
+      expect(osv.requests[0].queries.every((q) => q.page_token === undefined)).toBe(true);
+      expect(osv.requests[0].queries).toHaveLength(2);
+      expect(osv.requests[1].queries).toEqual([
+        {
+          version: paged === 'lodash' ? '4.17.20' : '4.18.0',
+          package: { name: paged, ecosystem: 'npm' },
+          page_token: 'page-1',
+        },
+      ]);
+      const byPackage = (name: string) =>
+        value.advisories.filter((a) => a.packageName === name).map((a) => a.ghsaId).sort();
+      expect(byPackage(paged)).toEqual(['GHSA-paged-1', 'GHSA-paged-2']);
+      expect(byPackage(other)).toEqual(['GHSA-other']);
+    },
+  );
+
+  it.each([
+    {
+      name: 'a query still paged at the limit is cut and the scan is degraded',
+      paging: { endless: true },
+      requestCount: 11,
+      degradedLine:
+        'OSV querybatch pages: a query still had more results after 10 follow-up pages, the rest was not read',
+    },
+    {
+      name: 'a follow-up page that answers 503 keeps the first page and degrades the scan',
+      paging: { followUpStatus: 503 },
+      requestCount: 2,
+      degradedLine: 'OSV querybatch pages: HTTP 503',
+    },
+    {
+      name: 'a page token that is no string degrades the scan and stops that query',
+      paging: { token: 42 },
+      requestCount: 1,
+      degradedLine:
+        'OSV querybatch pages: a page or page token in an unexpected form, the rest of a query was not read',
+    },
+    {
+      name: 'an empty page token degrades the scan and stops that query',
+      paging: { token: '' },
+      requestCount: 1,
+      degradedLine:
+        'OSV querybatch pages: a page or page token in an unexpected form, the rest of a query was not read',
+    },
+  ])('$name', async ({ paging, requestCount, degradedLine }) => {
+    const osv = stubOsv({}, undefined, {
+      pages: { 'npm:lodash': [['GHSA-page-1'], ['GHSA-page-2']] },
+      ...paging,
+    });
+    const { value, degraded } = await scan(NPM_ONE);
+
+    expect(degraded).toBe(degradedLine);
+    expect(osv.requests).toHaveLength(requestCount);
+    expect(value.advisories.map((a) => a.ghsaId)).toContain('GHSA-page-1');
+  });
+
+  it('a secondary ecosystem names itself in the degraded line of its pages', async () => {
+    stubOsv({ 'npm:lodash': 'GHSA-npm' }, undefined, {
+      pages: { 'Packagist:symfony/http-kernel': [['GHSA-php-1'], ['GHSA-php-2']] },
+      followUpStatus: 503,
+    });
+    const { degraded } = await scan({ files: { ...NPM_PROJECTS, ...PHP_PROJECT } });
+
+    expect(degraded).toBe('OSV querybatch pages (php): HTTP 503');
   });
 });
 

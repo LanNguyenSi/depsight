@@ -1107,6 +1107,18 @@ const CHUNK_SIZE = 1000;
 const TIMEOUT_MS = 12_000;
 // Parallel vuln-detail requests.
 const CONCURRENCY = 8;
+// OSV pages a query that matches more than 1000 vulnerabilities (and a batch
+// that matches more than 3000 in all): the result carries a `next_page_token`
+// and the rest is read by asking again with `page_token`. A batch is followed
+// for at most this many pages after the first; a query still paged past that is
+// cut and the scan is noted as degraded. A page holds up to 1000 vulnerabilities
+// of a query, so the limit is far above what a real package reaches.
+const MAX_FOLLOW_UP_PAGES = 10;
+
+interface OsvQueryResult {
+  vulns?: Array<{ id: string }>;
+  next_page_token?: unknown;
+}
 
 export interface OsvScanTarget {
   eco: string;
@@ -1135,6 +1147,56 @@ export function osvScanTargets(info: EcosystemInfo): OsvScanTarget[] {
 }
 
 /**
+ * The queries of a result list that carry a page token, with the index of their
+ * dep in the chunk. A missing token (absent or null) ends the query. A token
+ * that is not a non-empty string, or a page that answers fewer results than
+ * queries were sent, cannot be followed: the rest of that query is not read and
+ * the scan is noted as degraded.
+ */
+function pageTokens(
+  results: OsvQueryResult[],
+  indexes: number[],
+  tag: string,
+  sent = results.length,
+): Array<{ index: number; token: string }> {
+  const out: Array<{ index: number; token: string }> = [];
+  let malformed = results.length < sent;
+  for (let j = 0; j < results.length && j < indexes.length; j++) {
+    const token = results[j]?.next_page_token;
+    if (token === undefined || token === null) continue;
+    if (typeof token === 'string' && token.length > 0) out.push({ index: indexes[j], token });
+    else malformed = true;
+  }
+  if (malformed) {
+    console.warn('[osv] querybatch page in an unexpected form, the rest of a query was not read');
+    noteDegraded(
+      `OSV querybatch pages${tag}`,
+      'a page or page token in an unexpected form, the rest of a query was not read',
+    );
+  }
+  return out;
+}
+
+/** One follow-up request of a batch: only the queries that came back with a token, each repeated with its `page_token`. */
+async function postFollowUpPage(queries: unknown[]): Promise<OsvQueryResult[]> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const resp = await fetch('https://api.osv.dev/v1/querybatch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ queries }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const parsed = (await resp.json()) as { results?: OsvQueryResult[] };
+    return parsed.results ?? [];
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
  * Batch-query OSV for one ecosystem's deps and return vuln id -> affected deps.
  * `tag` suffixes the degraded-source labels so a failure names its ecosystem
  * when it is not the primary one.
@@ -1156,7 +1218,7 @@ async function queryOsvBatches(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
-    let chunkResults: Array<{ vulns?: Array<{ id: string }> }>;
+    let chunkResults: OsvQueryResult[];
     try {
       const resp = await fetch('https://api.osv.dev/v1/querybatch', {
         method: 'POST',
@@ -1179,14 +1241,54 @@ async function queryOsvBatches(
       continue; // degrade to empty for this chunk (abort/timeout or network error)
     }
 
-    // Map each chunk result back to its corresponding dep (index alignment per chunk)
-    for (let j = 0; j < chunkResults.length && j < chunkDeps.length; j++) {
-      const vulns = chunkResults[j]?.vulns ?? [];
-      for (const vuln of vulns) {
-        const list = vulnToDeps.get(vuln.id) ?? [];
-        list.push(chunkDeps[j]);
-        vulnToDeps.set(vuln.id, list);
+    // Map each result back to its corresponding dep (index alignment per page)
+    const record = (results: OsvQueryResult[], depsOfResults: DepEntry[]) => {
+      for (let j = 0; j < results.length && j < depsOfResults.length; j++) {
+        const vulns = results[j]?.vulns ?? [];
+        for (const vuln of vulns) {
+          const list = vulnToDeps.get(vuln.id) ?? [];
+          list.push(depsOfResults[j]);
+          vulnToDeps.set(vuln.id, list);
+        }
       }
+    };
+    record(chunkResults, chunkDeps);
+
+    // Read the later pages of the queries that came back with a page token.
+    let pending = pageTokens(
+      chunkResults,
+      chunkDeps.map((_, j) => j),
+      tag,
+    );
+    for (let page = 1; pending.length > 0; page++) {
+      if (page > MAX_FOLLOW_UP_PAGES) {
+        console.warn(`[osv] querybatch chunk at ${chunkStart} still paged after ${MAX_FOLLOW_UP_PAGES} follow-up pages`);
+        noteDegraded(
+          `OSV querybatch pages${tag}`,
+          `a query still had more results after ${MAX_FOLLOW_UP_PAGES} follow-up pages, the rest was not read`,
+        );
+        break;
+      }
+      let pageResults: OsvQueryResult[];
+      try {
+        pageResults = await postFollowUpPage(
+          pending.map(({ index, token }) => ({ ...chunkQueries[index], page_token: token })),
+        );
+      } catch (err) {
+        console.warn(`[osv] querybatch follow-up page at ${chunkStart} failed:`, err);
+        noteDegraded(`OSV querybatch pages${tag}`, err);
+        break; // keep what the earlier pages gave
+      }
+      record(
+        pageResults,
+        pending.map(({ index }) => chunkDeps[index]),
+      );
+      pending = pageTokens(
+        pageResults,
+        pending.map(({ index }) => index),
+        tag,
+        pending.length,
+      );
     }
   }
 
