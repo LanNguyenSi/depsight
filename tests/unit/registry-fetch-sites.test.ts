@@ -520,6 +520,8 @@ describe('registry answers past the text limits', () => {
   const splitPair = `${'x'.repeat(LICENSE_LIMIT - 1)}\u{1F600}${'x'.repeat(10)}`;
   const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
   const padded = `${' '.repeat(300)}GPL-3.0`;
+  // Blanks the cut leaves at its end: the stored text is the identifier alone.
+  const cutAfterBlanks = `GPL-3.0${' '.repeat(300)}zzz`;
 
   const licenseRows = [
     {
@@ -591,9 +593,13 @@ describe('registry answers past the text limits', () => {
       expect(loneSurrogate.test(stored)).toBe(false);
     });
 
-    it(`${row.label}: padding past the limit does not change the classification`, async () => {
+    it.each([
+      { what: 'padding before the identifier', text: padded },
+      // Java classifies the full name (row below), so the cut cannot reach its classification.
+      ...(row.label.startsWith('java') ? [] : [{ what: 'blanks after the identifier up to the cut', text: cutAfterBlanks }]),
+    ])(`${row.label}: $what past the limit does not change the classification`, async ({ text }) => {
       row.seed();
-      stubFetch(() => row.ok(padded));
+      stubFetch(() => row.ok(text));
       const { value, degraded } = await trackDegraded(row.run);
 
       expect(licenses(value)[0]).toMatchObject({ license: 'GPL-3.0', policyViolation: true });

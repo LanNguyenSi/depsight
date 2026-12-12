@@ -258,14 +258,16 @@ export const MAX_LICENSE_TEXT_CHARS = 256;
  * characters, a longer one is trimmed first (so padding never pushes a short
  * identifier out of the bound or changes its classification) and, when it is
  * still longer, cut to the first that many characters without a split
- * surrogate pair (Postgres cannot store a lone surrogate). Nothing is noted as
+ * surrogate pair (Postgres cannot store a lone surrogate) and without the
+ * blanks the cut may leave at its end (so the stored text and the text the
+ * classifier reads are the same). Nothing is noted as
  * degraded. Call it where the registry text enters, before any preparation and
  * before the classifier runs, so the stored entry and the summary key see one
  * bounded text.
  */
 export function boundedLicenseText(text: string): string {
   if (typeof text !== 'string' || text.length <= MAX_LICENSE_TEXT_CHARS) return text;
-  return text.trim().slice(0, MAX_LICENSE_TEXT_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+  return text.trim().slice(0, MAX_LICENSE_TEXT_CHARS).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
 }
 
 /**
