@@ -25,9 +25,17 @@
 // admit: 200,000 npm alias declarations took 1.4 seconds, 15 Cargo.toml of
 // 1 MiB made of two-character lines 1.1 seconds, and the slowest one, an npm
 // workspace of nine members 16 directories deep with 19,800 dependencies each,
-// 2.0 seconds. These are some shapes on one host: what the limits were sized
-// against, no upper bound for a scan. What the limits do not hold is listed at
-// the end of this file.
+// 2.0 seconds. Two shapes of the work behind those numbers, of the kind that
+// counted for nothing until now (measured on the npm narrow resolution and the
+// tree walk alone, same host): those nine members make 178,200 lookups of their
+// declarations in the root lockfile, which cost 0.7 s of CPU while those lookups
+// were free of any count and 0.3 s now, the run degraded after about 2,100 of
+// them; and ordering the manifests of a git tree that holds 100,000 of them took
+// 0.30 s while a comparator split both paths and compared them by locale for
+// every one of its comparisons, and 0.13 s now that both are taken once per
+// path. These are some shapes on one host: what the limits were sized against,
+// no upper bound for a scan. What the limits do not hold is listed at the end
+// of this file.
 //
 // A file over a byte limit is never parsed and never cut: a cut file would read
 // as a valid file with fewer entries. It counts as a file that could not be
@@ -39,6 +47,7 @@
 import {
   chargeScanContent,
   grantScanDeclarations,
+  hasScanContentRoom,
   noteDegraded,
   scanWorkSteps,
   type WorkSteps,
@@ -72,8 +81,23 @@ export const MAX_COMPOSER_LOCK_BYTES = 8 * 1_048_576;
  * order), so the same repository is cut at the same file on every run. A
  * repository with more lock content than this is read up to it and degraded:
  * the declarations whose lock was turned away are queried as declared.
+ *
+ * A reader that fetches more than one file asks `scanContentHasRoom` first, so
+ * a run that has taken all of it in requests and decodes nothing further: the
+ * bytes of a file are only known once it has arrived.
  */
 export const MAX_SCAN_CONTENT_BYTES = 16 * 1_048_576;
+
+/**
+ * Can the current scanner run still take in another file? False once it has
+ * taken `MAX_SCAN_CONTENT_BYTES` in (every file has at least one byte, so
+ * nothing fits any more); always true outside a run, which has no budget. A
+ * reader asks this before a batch of files so a full run neither requests nor
+ * decodes them.
+ */
+export function scanContentHasRoom(): boolean {
+  return hasScanContentRoom(MAX_SCAN_CONTENT_BYTES);
+}
 
 /**
  * Declarations one parser reads from one file: dependencies, locked packages,
@@ -108,6 +132,21 @@ export function admitFileContent(ecosystem: string, bytes: number, fileLimit: nu
     return false;
   }
   return true;
+}
+
+/**
+ * Note that the run has taken all the content it may take in and reads nothing
+ * more (`scanContentHasRoom` told its reader so). The same note as the first
+ * file the budget turned away, which is what this is: every file past it is
+ * past the budget too, and `noteDegraded` keeps one of each reason, so the scan
+ * says it once.
+ */
+export function noteScanContentFull(ecosystem: string): void {
+  console.warn(`[scan] the scan limit of ${MAX_SCAN_CONTENT_BYTES} bytes is used up, the rest not read (${ecosystem})`);
+  noteDegraded(
+    `${ecosystem} files over the scan size limit`,
+    `a file past ${MAX_SCAN_CONTENT_BYTES} bytes of content in the scan was not read`,
+  );
 }
 
 /**
@@ -274,9 +313,11 @@ export function boundedLicenseText(text: string): string {
  * Steps of pairwise work in one scanner run, over all ecosystems: a workspace
  * pattern tested against a directory (one step per character compared and one
  * per pattern tried), a version requirement tested against a locked version
- * (one step per comparator and prerelease identifier). The parsers take time in
- * proportion to the bytes they read; this is the work that grows with the
- * product of two lists instead.
+ * (one step per comparator and prerelease identifier), and the key a workspace
+ * member resolves one declaration from looked up in its root's lockfile (one
+ * step per character of every key it tries, which is one key per folder above
+ * the member). The parsers take time in proportion to the bytes they read; this
+ * is the work that grows with the product of two lists instead.
  *
  * The count is of steps, never of time, so the same repository gets the same
  * answer on every host. A run that spends exactly the budget and is done is not
@@ -317,13 +358,5 @@ export function spendWork(work: WorkSteps, steps: number, ecosystem: string): bo
 
 // What the limits above do not hold:
 //
-//   - Looking up a declaration of an npm workspace member in the root lockfile
-//     walks the parent folders of the member (`workspaceMemberLockKey`), once
-//     per declaration and pass. That is not counted in steps; the slowest
-//     shape named at the top of this file is slow because of it.
-//   - A file that arrives after the content budget of the run is used up is
-//     still requested and decoded before it is turned away
-//     (`fetchManifestContents`), so the requests and the decoding of a scan
-//     grow with the number and size of the manifest files of the repository.
 //   - Memory. The limits bound the bytes parsed and the declarations kept, not
 //     what `JSON.parse` allocates for a file within the byte limit.

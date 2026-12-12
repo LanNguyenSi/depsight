@@ -55,6 +55,7 @@ import {
 } from '@/lib/manifest-discovery';
 import { countSemverWork } from './helpers/semver-work';
 import { pkg } from './helpers/npm-repo-fixture';
+import { trackDegraded } from '@/lib/scan/degraded';
 
 type Files = Record<string, string>;
 type Packages = Record<string, unknown>;
@@ -1248,6 +1249,97 @@ describe('member folder bounds', () => {
     expect(run(MAX_MEMBER_FOLDER_SEGMENTS).dropSafe('left', '1.0.0')).toBe(true);
     expect(run(MAX_MEMBER_FOLDER_SEGMENTS + 1).dropSafe('left', '1.0.0')).toBe(false);
   });
+});
+
+// The lookups a workspace member's declarations make in the root lockfile (one
+// key for the member's folder, one for every folder above it, and the root's:
+// `workspaceMemberLockKey`) are steps of the scanner run. A run whose steps are
+// spent claims no further key, so its member is neither locked nor narrow: the
+// floor of every declaration stays and the run is degraded, which is what a
+// folder past the bounds of `isMemberFolder` already does (fail closed). The
+// charge of one lookup is the keys it builds times their length, so a member 16
+// folders deep with a 255-character path costs about 4,600 steps a declaration
+// (17 keys of 270 characters) while a member two folders deep costs 66: about
+// 2,100 declarations spend a scan's 10,000,000 steps on the versions the
+// lockfile installs alone, and about half that once the lock check asks for the
+// same lookups again. A shallow member is nowhere near them.
+describe('the step budget covers the lockfile lookups of a member declaration', () => {
+  const WORK_NOTE =
+    'npm work over the scan limit: matching and version comparison past 10000000 steps in the scan, the rest was left unresolved';
+
+  // What the scan of the repository sees, inside the tracking scope one scanner
+  // run is (`trackDegraded`): the step budget is the run's, so the resolution
+  // and the `dropSafe` question that reads it are asked within it. The member
+  // declares p0 to p<declarations-1> at `^1.0.0` and the root lockfile installs
+  // 1.4.0 for every one of them, so the floor 1.0.0 is droppable while the
+  // member is locked and narrow for them.
+  const runIn = (folder: string, declarations: number) =>
+    trackDegraded(() => {
+      const deps: Record<string, string> = {};
+      for (let i = 0; i < declarations; i++) deps[`p${i}`] = '^1.0.0';
+      const packages: Packages = {
+        '': { name: 'root', version: '1.0.0', workspaces: ['**'] },
+        [folder]: { name: 'm', version: '1.0.0', dependencies: deps },
+        'node_modules/m': { resolved: folder, link: true },
+      };
+      for (let i = 0; i < declarations; i++) packages[`node_modules/p${i}`] = { version: '1.4.0' };
+      const files: Files = {
+        'package.json': pkg({ name: 'root', version: '1.0.0', workspaces: ['**'] }),
+        [`${folder}/package.json`]: pkg({ name: 'm', version: '1.0.0', dependencies: deps }),
+      };
+      const r = resolveNarrowNpm(inputs(files, { 'package-lock.json': lockOf(packages) }));
+      const added = versions(r);
+      return {
+        drops: r.dropSafe('p0', '1.0.0'),
+        firstAdded: added.includes('p0@1.4.0'),
+        lastAdded: added.includes(`p${declarations - 1}@1.4.0`),
+      };
+    });
+
+  it.each([
+    {
+      what: 'a member 16 folders deep, with the lookups the budget of a scan covers',
+      folder: deepFolder(MAX_MEMBER_FOLDER_SEGMENTS, 15),
+      declarations: 700,
+      drops: true,
+      addsLast: true,
+      degraded: null,
+    },
+    {
+      what: 'the same member, with lookups that only the lock check still fits',
+      folder: deepFolder(MAX_MEMBER_FOLDER_SEGMENTS, 15),
+      declarations: 1600,
+      drops: false,
+      addsLast: true,
+      degraded: WORK_NOTE,
+    },
+    {
+      what: 'the same member, with more lookups than the budget covers',
+      folder: deepFolder(MAX_MEMBER_FOLDER_SEGMENTS, 15),
+      declarations: 2800,
+      drops: false,
+      addsLast: false,
+      degraded: WORK_NOTE,
+    },
+    {
+      what: 'a member two folders deep with those same declarations',
+      folder: deepFolder(2),
+      declarations: 2800,
+      drops: true,
+      addsLast: true,
+      degraded: null,
+    },
+  ])('$what', async ({ folder, declarations, drops, addsLast, degraded }) => {
+    const { value: got, degraded: note } = await runIn(folder, declarations);
+
+    // Past the budget the member is not locked, so the floor of the first
+    // declaration is not dropped, and it is not narrow either, so the version
+    // the lockfile installs for its last declaration is not added.
+    expect(got.drops).toBe(drops);
+    expect(got.firstAdded).toBe(true);
+    expect(got.lastAdded).toBe(addsLast);
+    expect(note).toBe(degraded);
+  }, 60_000);
 });
 
 describe('isRegistrySpec: only the registry forms are accepted', () => {

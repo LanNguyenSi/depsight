@@ -97,6 +97,20 @@ export function chargeScanContent(bytes: number, limit: number): boolean {
 }
 
 /**
+ * Can the run still take in file content? True outside a tracking scope, which
+ * has no budget, and otherwise while the bytes it has taken in are below
+ * `limit`: every file has at least one byte, so at the limit nothing else fits.
+ * A reader asks this before it starts a batch of reads, so a run that has taken
+ * in all it may does not request or decode what it is going to turn away
+ * anyway (`chargeScanContent` is what turns the individual file away).
+ */
+export function hasScanContentRoom(limit: number): boolean {
+  const tracker = storage.getStore();
+  if (!tracker) return true;
+  return tracker.contentBytes < limit;
+}
+
+/**
  * Take up to `count` declarations into the run's count, which never passes
  * `limit`: returns how many of them the run still had room for. All of them
  * outside a tracking scope, which has no run to count for.
