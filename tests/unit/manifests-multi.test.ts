@@ -373,4 +373,14 @@ describe('collectPhpDeps', () => {
     // First-seen (root) wins; version constraint is stripped to its base.
     expect(deps.find((d) => d.name === 'monolog/monolog')?.version).toBe('2.0');
   });
+
+  it('reads no dependencies from a composer.json over the JSON container limit', async () => {
+    const dense = `{"require":{"monolog/monolog":"^2.0"},"extra":[${'{},'.repeat(300_000)}0]}`;
+    const oct = octokitWith({
+      'composer.json': dense,
+      'pkg/composer.json': JSON.stringify({ require: { 'guzzlehttp/guzzle': '^7.0' } }),
+    });
+    const deps = await collectPhpDeps(oct, 'o', 'r', ['composer.json', 'pkg/composer.json']);
+    expect(deps.map((d) => d.name)).toEqual(['guzzlehttp/guzzle']);
+  });
 });

@@ -706,9 +706,10 @@ describe('the baseline version is installed by no fetched lockfile', () => {
 
   // The node budget is one total across all fetched lockfiles. `withNodes(total)`
   // adds projects (no dependencies) whose lockfiles hold exactly `total` nodes
-  // together, in chunks far below the budget, on top of the 4 nodes of the base
-  // fixture. A `packages` map counts its root entry too.
-  const CHUNK = 100_000;
+  // together, in chunks below the container limit of a single file (a file of
+  // over 100,000 JSON containers is never parsed), on top of the 4 nodes of the
+  // base fixture. A `packages` map counts its root entry too.
+  const CHUNK = 50_000;
   const withNodes = (shape: 'packages' | 'dependencies', total: number) => {
     const m = manifests();
     const l = locks();
@@ -1723,22 +1724,28 @@ describe('a lockfile entry with an edge to a name the same lockfile has no entry
   });
 
   describe('the edges count toward the total node budget', () => {
-    // The hub entry has one edge to each of K entries (and K entries): the
-    // lockfile holds 2K + 2 nodes (root, hub, K entries, K edges), the two base
-    // lockfiles 4 more. K is chosen so the total is exactly the budget; a
-    // `selfEdge` adds one more edge (hub to itself, which has an entry).
-    const K = (MAX_LOCK_INDEX_NODES - 6) / 2;
+    // The hub entry has one edge to each of K entries (and K entries): each
+    // lockfile holds 2K + 2 nodes (root, hub, K entries, K edges) and stays
+    // below the container limit of a single file, so the budget is spread
+    // over six lockfiles whose nodes, plus the 4 of the two base lockfiles,
+    // add up to exactly the budget. A `selfEdge` adds one more edge (hub to
+    // itself, which has an entry).
     const edgeHeavy = (selfEdge: boolean) => {
-      const edges: Record<string, string> = {};
-      const packages: Record<string, unknown> = { '': {} };
-      for (let j = 0; j < K; j++) {
-        edges[`p${j}`] = '*';
-        packages[`node_modules/p${j}`] = { version: '1.0.0' };
+      const chunks = [99_994, 99_994, 99_994, 99_994, 99_994, 22 + (selfEdge ? 1 : 0)];
+      const m = { ...manifests() };
+      const l = { ...locks() };
+      for (const [i, K] of chunks.entries()) {
+        const edges: Record<string, string> = {};
+        const packages: Record<string, unknown> = { '': {} };
+        for (let j = 0; j < K; j++) {
+          edges[`p${j}`] = '*';
+          packages[`node_modules/p${j}`] = { version: '1.0.0' };
+        }
+        if (selfEdge) edges.hub = '*';
+        packages['node_modules/hub'] = { version: '1.0.0', dependencies: edges };
+        m[`big${i}/package.json`] = pkg({ name: `big${i}` });
+        l[`big${i}/package-lock.json`] = JSON.stringify({ lockfileVersion: 3, packages });
       }
-      if (selfEdge) edges.hub = '*';
-      packages['node_modules/hub'] = { version: '1.0.0', dependencies: edges };
-      const m = { ...manifests(), 'big/package.json': pkg({ name: 'big' }) };
-      const l = { ...locks(), 'big/package-lock.json': JSON.stringify({ lockfileVersion: 3, packages }) };
       return { m, l };
     };
 

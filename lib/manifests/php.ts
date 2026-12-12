@@ -1,10 +1,13 @@
 import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
 import { isNothingThere, noteDegraded } from '@/lib/scan/degraded';
 import {
+  MAX_COMPOSER_JSON_CONTAINERS,
   MAX_COMPOSER_LOCK_BYTES,
+  MAX_JSON_CONTAINERS_PER_FILE,
   admitFileContent,
   capFileDeclarations,
   createDeclarationBudget,
+  jsonStructureFits,
   noteScanContentFull,
   scanContentHasRoom,
   textFits,
@@ -38,9 +41,12 @@ function requireEntries(require: object): Array<[string, string]> {
 /**
  * Parse composer.json to extract production dependencies.
  * Skips `php` and `ext-*` entries (PHP extensions, not packages).
+ * A file whose JSON structure is over the parse limits (`jsonStructureFits`,
+ * which notes the scan as degraded) is read as the malformed file it is not.
  */
 export function parseComposerJson(content: string): ComposerDep[] {
   const deps: ComposerDep[] = [];
+  if (!jsonStructureFits('php', content, MAX_JSON_CONTAINERS_PER_FILE)) return deps;
 
   let parsed: Record<string, unknown>;
   try {
@@ -128,6 +134,7 @@ export function composerConstraintFloor(constraint: string): string {
 
 /** `require` entries of a composer.json as raw constraints; php and ext-* are skipped. */
 function parseComposerRequire(content: string): Array<[string, string]> {
+  if (!jsonStructureFits('php', content, MAX_JSON_CONTAINERS_PER_FILE)) return [];
   try {
     const parsed = JSON.parse(content) as { require?: unknown };
     const req = parsed.require;
@@ -217,9 +224,14 @@ async function fetchComposerLocks(
  * `1.x-dev`) is not an installed release and is skipped. A package whose name
  * or version is over the text limits (`textFits`) counts as not locked, and the
  * scan is noted as degraded. Throws when the content is not a JSON object, so
- * the caller can report the lock as unread.
+ * the caller can report the lock as unread, and (after noting the scan as
+ * degraded) when its JSON structure is over the parse limits
+ * (`jsonStructureFits`), which keeps the file unparsed.
  */
 export function parseComposerLock(content: string): Map<string, string> {
+  if (!jsonStructureFits('php', content, MAX_COMPOSER_JSON_CONTAINERS)) {
+    throw new SyntaxError('composer.lock over the JSON structure limit');
+  }
   const parsed = JSON.parse(content) as unknown;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('composer.lock is not a JSON object');

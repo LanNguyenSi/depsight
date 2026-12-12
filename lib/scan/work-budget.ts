@@ -16,6 +16,9 @@
 //                 (lookup tables, dedupe, lock resolution) handles each one again
 //   characters    of a name, a version, a version constraint: a text is hashed,
 //                 compared and split once for every pair it takes part in
+//   containers    of a file and of a scanner run: `JSON.parse` allocates an
+//                 object or array per one, several times the bytes it was read
+//                 from, so they are counted before the file is parsed
 //   steps         of a scanner run, for the work that grows with the product of
 //                 two lists (patterns and directories, requirements and locked
 //                 versions)
@@ -46,6 +49,7 @@
 // or a package name: both are repository content.
 import {
   chargeScanContent,
+  grantJsonContainers,
   grantScanDeclarations,
   hasScanContentRoom,
   noteDegraded,
@@ -362,9 +366,149 @@ export function spendWork(work: WorkSteps, steps: number, ecosystem: string): bo
   return false;
 }
 
+/**
+ * JSON containers (objects and arrays) of one file up to `MAX_MANIFEST_FILE_BYTES`,
+ * counted over the raw text before `JSON.parse`. The byte limit bounds the text
+ * a parse reads, not what it allocates: measured on this code, a parsed file
+ * keeps between 1 and 28 times its bytes, the worst shape being deeply nested
+ * arrays (16 files of 1 MiB of them kept 449 MiB together). Containers are what
+ * a parse allocates one object graph node for, so counting them bounds the
+ * graph size: this limit sits about four times above the densest legitimate
+ * lockfile measured (about 26,000 containers per MiB; an ordinary
+ * `package-lock.json` holds about 6 per kilobyte, this repository's own 6.13),
+ * while 1 MiB of `[` costs about 524,000 of them.
+ */
+export const MAX_JSON_CONTAINERS_PER_FILE = 100_000;
+
+/**
+ * The same count for one `composer.lock`, scaled with its byte limit (8 files
+ * at the manifest limit): the densest legitimate lock at 8 MiB holds about
+ * 208,000 containers, and the margin over it is the one `MAX_JSON_CONTAINERS_PER_FILE`
+ * keeps over the densest 1 MiB file.
+ */
+export const MAX_COMPOSER_JSON_CONTAINERS = 800_000;
+
+/**
+ * JSON nesting depth of one file, counted the same way. `JSON.parse` reads a
+ * value at depth d nested inside d others, and real manifests and lockfiles
+ * reach depth 5 (root, `packages`, an entry, an edge map); every shape measured
+ * was below 10. Past this the file is not parsed.
+ */
+export const MAX_JSON_NESTING_DEPTH = 256;
+
+/**
+ * JSON containers the parsers of one scanner run parse in all, over every file
+ * and ecosystem. Every parse allocates again, so a file a run reads twice (a
+ * `package-lock.json` read by the repo-wide resolution and by the narrow
+ * override, a `package.json` read for its declarations and for the narrow
+ * override's copy) is counted twice, once per parse; the memory the second
+ * parse holds is the reason it is not counted once. The limit sits below one
+ * million: the densest legitimate lock holds about 26,000 containers per MiB,
+ * so the 16 MiB a run reads, each parsed twice, come to 16 x 26,000 x 2 =
+ * about 832,000. A run over this limit is a run of dense small structures. The
+ * count closes on the first refusal, as the content budget does: the file that
+ * would pass the limit takes the rest of the run's room, so it is not parsed
+ * and neither is any later file with a container.
+ */
+export const MAX_SCAN_JSON_CONTAINERS = 1_000_000;
+
+const JSON_QUOTE = 34;
+const JSON_BACKSLASH = 92;
+const JSON_OBJECT_OPEN = 123;
+const JSON_ARRAY_OPEN = 91;
+const JSON_OBJECT_CLOSE = 125;
+const JSON_ARRAY_CLOSE = 93;
+
+function noteJsonContainersOver(ecosystem: string, limit: number): void {
+  console.warn(`[scan] ${ecosystem} file with more than ${limit} JSON containers, not read`);
+  noteDegraded(
+    `${ecosystem} JSON containers over the file limit`,
+    `a file with more than ${limit} JSON containers was not read`,
+  );
+}
+
+function noteJsonDepthOver(ecosystem: string): void {
+  console.warn(`[scan] ${ecosystem} file nested deeper than ${MAX_JSON_NESTING_DEPTH} levels, not read`);
+  noteDegraded(
+    `${ecosystem} nesting over the file limit`,
+    `a file nested deeper than ${MAX_JSON_NESTING_DEPTH} levels was not read`,
+  );
+}
+
+function noteScanJsonContainersOver(ecosystem: string): void {
+  console.warn(`[scan] more than ${MAX_SCAN_JSON_CONTAINERS} JSON containers in the scan, the rest not read (${ecosystem})`);
+  noteDegraded(
+    `${ecosystem} JSON containers over the scan limit`,
+    `a file past ${MAX_SCAN_JSON_CONTAINERS} JSON containers of the scan was not read`,
+  );
+}
+
+/**
+ * May `content`, about to be parsed as JSON in a scan of `ecosystem`, be
+ * parsed? One pass over the raw text counts the containers outside string
+ * literals (a backslash escapes the next character, as in `overlongText` in
+ * `lib/manifests/npm-text-limits.ts`) and the nesting depth; text that is no
+ * JSON can still be counted (the parse that follows turns it away). False, and
+ * noted with the ecosystem and the limit, never the file, when the file holds
+ * more than `containerLimit` containers, nests deeper than
+ * `MAX_JSON_NESTING_DEPTH`, or would take the scanner run past
+ * `MAX_SCAN_JSON_CONTAINERS`; the caller then leaves the file unparsed and
+ * unread, like text that is no JSON. A file refused for the scan limit
+ * takes the rest of the run's count with it (the count is raised to the
+ * limit), so every later file with a container is refused too, the way a file
+ * the content budget turned away closes the run's content. Outside a scanner run only the file
+ * limits apply (the run has no count to pass).
+ */
+export function jsonStructureFits(ecosystem: string, content: string, containerLimit: number): boolean {
+  const end = content.length;
+  let containers = 0;
+  let depth = 0;
+  let i = 0;
+  while (i < end) {
+    const code = content.charCodeAt(i);
+    if (code === JSON_QUOTE) {
+      // Skip the string literal the way the parser reads it: an escape takes
+      // the character after the backslash, however it reads.
+      i++;
+      while (i < end) {
+        const c = content.charCodeAt(i);
+        if (c === JSON_QUOTE) break;
+        i += c === JSON_BACKSLASH ? 2 : 1;
+      }
+      i++;
+      continue;
+    }
+    if (code === JSON_OBJECT_OPEN || code === JSON_ARRAY_OPEN) {
+      containers++;
+      depth++;
+      if (depth > MAX_JSON_NESTING_DEPTH) {
+        noteJsonDepthOver(ecosystem);
+        return false;
+      }
+      if (containers > containerLimit) {
+        noteJsonContainersOver(ecosystem, containerLimit);
+        return false;
+      }
+    } else if (depth > 0 && (code === JSON_OBJECT_CLOSE || code === JSON_ARRAY_CLOSE)) {
+      depth--;
+    }
+    i++;
+  }
+  if (grantJsonContainers(containers, MAX_SCAN_JSON_CONTAINERS) < containers) {
+    noteScanJsonContainersOver(ecosystem);
+    return false;
+  }
+  return true;
+}
+
 // What the limits above do not hold:
 //
 //   - Memory. The limits bound the file content a run reads (a run whose
 //     content budget refused a file asks for no more file, so its requests and
-//     decodes stop there too) and the declarations it keeps, not what
-//     `JSON.parse` allocates for a file within the byte limit.
+//     decodes stop there too) and the declarations it keeps. What `JSON.parse`
+//     allocates for a file within the byte limit is bounded only by the
+//     container and depth pre-pass, and only for the containers: object keys
+//     and other scalars are not counted. An object with many distinct keys is
+//     one container, and its parse holds about nine times the bytes of the
+//     text, so a file within the byte limit can still hold about that factor
+//     (16 such `package.json` held 187 MiB of heap with no note).
