@@ -5,6 +5,7 @@
  * entry either).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { trackDegraded } from '@/lib/scan/degraded';
 
 const gh = vi.hoisted(() => ({
   getForRepo: vi.fn(),
@@ -79,4 +80,48 @@ describe('npm license scan: the repository own license', () => {
     expect(result.licenses.find((l) => l.policyViolation)?.packageName).toBe('copyleft-lib');
     expect(gh.getForRepo).not.toHaveBeenCalled();
   });
+});
+
+// A published license field is arbitrary text, and the scan keys its summary
+// by it and stores it per entry (and once more in the scan's JSON payload),
+// so an unbounded text multiplies into the key hashing and the payload of
+// every entry (V8 hashes a string of more than 16383 characters by its
+// length alone, so equally long texts collide in every object). The license
+// scan now stores what the registry sent truncated to MAX_LICENSE_TEXT_CHARS
+// (256), before the classifier and the entry, without noting the run degraded.
+describe('npm license scan: license texts past the limit', () => {
+  const textFor = (name: string) => `${name}${'q'.repeat(20_000 - name.length)}`;
+
+  // 4000 packages (under the 5000-entry cap) of a 20,000-character license
+  // text each, every one a distinct text so the summary keys are distinct.
+  // The bound is 8000 ms: about forty times what the bounded scan takes on
+  // a desktop core here, so even a runner slowed by coverage stays under it.
+  // Without the bound the scan classifies and keys a 20,000-character text
+  // per entry (trim and upper-case of 80 MB, a summary key whose hash V8
+  // takes by length alone above 16383 characters), and everything downstream
+  // of detectLicenses stores that text twice per entry.
+  const LIMIT_MS = 8_000;
+
+  it('4000 packages with a 20,000-character license: under the bound, stored truncated', async () => {
+    const names = Array.from({ length: 4000 }, (_, i) => `p${i}`);
+    gh.deps = names.map((name) => ({ name, versionSpec: '1.0.0' }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const name = decodeURIComponent(new URL(String(url)).pathname.split('/')[1]);
+      return new Response(JSON.stringify({ license: textFor(name) }), { status: 200 });
+    }));
+
+    const before = process.cpuUsage();
+    const { value, degraded } = await trackDegraded(() => detectLicenses('tok', 'acme', 'widget', 'main'));
+    const used = process.cpuUsage(before);
+
+    expect(value.licenses.length).toBe(4000);
+    for (const entry of value.licenses) {
+      expect(entry.license).toBe(`${entry.packageName}${'q'.repeat(256 - entry.packageName.length)}`);
+    }
+    expect(Object.keys(value.summary).length).toBe(4000);
+    expect(Object.keys(value.summary).every((k) => k.length === 256)).toBe(true);
+    expect(value.summary[textFor('p0').slice(0, 256)]).toBe(1);
+    expect(degraded).toBeNull();
+    expect((used.user + used.system) / 1000).toBeLessThan(LIMIT_MS);
+  }, 120_000);
 });

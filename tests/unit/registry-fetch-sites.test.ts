@@ -63,6 +63,8 @@ import { scanPhpLicenses } from '@/lib/license/php';
 import { scanPythonLicenses } from '@/lib/license/python';
 import { scanRustLicenses } from '@/lib/license/rust';
 import type { DependencyInfo } from '@/lib/deps/age-checker';
+import { trackDegraded } from '@/lib/scan/degraded';
+import { boundedLicenseText } from '@/lib/scan/work-budget';
 import {
   CRATES_IO_CRATE_MAX_BYTES,
   GO_PROXY_MAX_BYTES,
@@ -498,5 +500,146 @@ describe('license/java.ts: the licence name of a pom', () => {
 
     expect(entry.license).toBe(license);
     expect(took).toBeLessThan(2_000);
+  });
+});
+
+// The length limits the scans apply to what a registry answer carries, where
+// that answer enters the scanner (lib/scan/work-budget.ts): a Go version over
+// MAX_VERSION_CHARS is left out of the pick (so neither the pick nor the age
+// comparison ever parses it), and a license text over MAX_LICENSE_TEXT_CHARS
+// is stored truncated before the classifier and the entry, with no degraded
+// note (the scan counts as successful: PyPI carries whole license texts, so a
+// note would keep the success time of every repository using them from
+// advancing). A text of exactly the limit is stored byte-identical.
+describe('registry answers past the text limits', () => {
+  const LICENSE_LIMIT = 256;
+  const atLimit = 'x'.repeat(LICENSE_LIMIT);
+  const over = 'x'.repeat(LICENSE_LIMIT + 1);
+  // 255 characters and an emoji (a surrogate pair): a cut at 256 would end on
+  // the lone high surrogate, which Postgres rejects (the whole scan write).
+  const splitPair = `${'x'.repeat(LICENSE_LIMIT - 1)}\u{1F600}${'x'.repeat(10)}`;
+  const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const padded = `${' '.repeat(300)}GPL-3.0`;
+  // Blanks the cut leaves at its end: the stored text is the identifier alone.
+  const cutAfterBlanks = `GPL-3.0${' '.repeat(300)}zzz`;
+
+  const licenseRows = [
+    {
+      label: 'npm: the license field of /latest',
+      seed: () => {
+        registry.npmDeps = [{ name: 'left-pad', versionSpec: '1.0.0' }];
+      },
+      run: async () => (await detectLicenses('t', 'o', 'r', 'main')).licenses,
+      ok: (text: string | string[]) => new Response(json({ license: text })),
+    },
+    {
+      label: 'python: info.license of the PyPI JSON',
+      seed: () => {
+        registry.python = [{ name: 'example', version: '1.0.0' }];
+      },
+      run: () => scanPythonLicenses('t', 'o', 'r', ['requirements.txt']),
+      ok: (text: string | string[]) => new Response(json({ info: { version: '1.0.0', license: text } })),
+    },
+    {
+      label: 'java: the first name of the POM licenses block',
+      seed: javaSeed,
+      run: () => scanJavaLicenses('t', 'o', 'r', ['pom.xml']),
+      ok: (text: string | string[]) => new Response(`<project><licenses><license><name>${text}</name></license></licenses></project>`),
+    },
+    {
+      label: 'rust: the license of the first crates.io version',
+      seed: () => {
+        registry.rust = [{ name: 'example', version: '1.0.0' }];
+      },
+      run: () => scanRustLicenses('t', 'o', 'r', ['Cargo.toml']),
+      ok: (text: string | string[]) => new Response(json({ versions: [{ num: '2.0.0', license: text, yanked: false }] })),
+    },
+    {
+      label: 'php: the first entry of the Packagist license array',
+      seed: () => {
+        registry.php = [{ name: 'vendor/pkg', version: '1.0.0' }];
+      },
+      run: () => scanPhpLicenses('t', 'o', 'r', ['composer.json']),
+      ok: (text: string | string[]) => new Response(json({ packages: { 'vendor/pkg': [{ version: '2.0.0', license: [text] }] } })),
+    },
+  ];
+
+  for (const row of licenseRows) {
+    it(`${row.label}: a text over ${LICENSE_LIMIT} characters is stored truncated, the scan is not degraded`, async () => {
+      row.seed();
+      stubFetch(() => row.ok(over));
+      const { value, degraded } = await trackDegraded(row.run);
+
+      expect(licenses(value)[0].license).toBe(atLimit);
+      expect(degraded).toBeNull();
+    });
+
+    it(`${row.label}: a text of exactly ${LICENSE_LIMIT} characters is unchanged and not degraded`, async () => {
+      row.seed();
+      stubFetch(() => row.ok(atLimit));
+      const { value, degraded } = await trackDegraded(row.run);
+
+      expect(licenses(value)[0].license).toBe(atLimit);
+      expect(degraded).toBeNull();
+    });
+
+    it(`${row.label}: a cut through a surrogate pair stores a well-formed text`, async () => {
+      row.seed();
+      stubFetch(() => row.ok(splitPair));
+      const { value } = await trackDegraded(row.run);
+
+      const stored = licenses(value)[0].license;
+      expect(stored).toBe('x'.repeat(LICENSE_LIMIT - 1));
+      expect(loneSurrogate.test(stored)).toBe(false);
+    });
+
+    it.each([
+      { what: 'padding before the identifier', text: padded },
+      // Java classifies the full name (row below), so the cut cannot reach its classification.
+      ...(row.label.startsWith('java') ? [] : [{ what: 'blanks after the identifier up to the cut', text: cutAfterBlanks }]),
+    ])(`${row.label}: $what past the limit does not change the classification`, async ({ text }) => {
+      row.seed();
+      stubFetch(() => row.ok(text));
+      const { value, degraded } = await trackDegraded(row.run);
+
+      expect(licenses(value)[0]).toMatchObject({ license: 'GPL-3.0', policyViolation: true });
+      expect(degraded).toBeNull();
+    });
+  }
+
+  it('java: a copyleft full name that starts past the limit is still copyleft, the stored name is bounded', async () => {
+    javaSeed();
+    const name = `${'Acme '.repeat(60)}GNU General Public License`;
+    stubFetch(() => new Response(`<project><licenses><license><name>${name}</name></license></licenses></project>`));
+    const { value, degraded } = await trackDegraded(() => scanJavaLicenses('t', 'o', 'r', ['pom.xml']));
+
+    expect(licenses(value)[0]).toMatchObject({ license: name.slice(0, LICENSE_LIMIT), policyViolation: true });
+    expect(degraded).toBeNull();
+  });
+
+  // A value of another shape (an array, an object) is the caller's to reject,
+  // and a text of exactly the limit is kept as sent (blanks included):
+  // no site's own handling of it differs between a cut and an uncut value, so
+  // this is the only place the pass-through is observable.
+  it.each([
+    { what: 'an array of 300 entries', value: Array.from({ length: 300 }, () => 'MIT') },
+    { what: 'a text of exactly the limit with trailing blanks', value: `${'x'.repeat(LICENSE_LIMIT - 2)}  ` },
+    { what: 'an object', value: { type: 'MIT', url: 'x'.repeat(400) } },
+  ])('boundedLicenseText passes $what through unchanged', async ({ value }) => {
+    const { value: out, degraded } = await trackDegraded(async () => boundedLicenseText(value as never));
+
+    expect(out).toBe(value);
+    expect(degraded).toBeNull();
+  });
+
+  it('go: a list of nothing but over-long versions gives an unknown row, not a parse', async () => {
+    goSeed();
+    const long = `v1.0.${'9'.repeat(300)}`;
+    stubFetch((url) => (url.endsWith('/@v/list') ? new Response(`${long}\n${long}9\n`) : goOk(url)));
+    const { value, degraded } = await trackDegraded(() => scanGoDeps('t', 'o', 'r', ['go.mod']));
+
+    const [dep] = deps(value);
+    expect(dep).toMatchObject({ installedVersion: 'v1.0.0', latestVersion: '', status: 'UNKNOWN' });
+    expect(degraded).toBe('go versions: over 256 characters, skipped');
   });
 });

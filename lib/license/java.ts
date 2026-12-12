@@ -2,6 +2,7 @@ import { createGitHubClient } from '@/lib/github';
 import { collectJavaDeps } from '@/lib/manifests/java';
 import { readTagSpan } from '@/lib/manifests/xml-tag';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { boundedLicenseText } from '@/lib/scan/work-budget';
 import type { LicenseEntry } from './detector';
 import {
   COPYLEFT_CLASSIFICATION,
@@ -122,8 +123,12 @@ export async function scanJavaLicenses(
             return;
           }
 
-          const licenseName = parseLicenseFromPom(pomXml);
-          const classification = classifyJavaLicense(licenseName);
+          // The full-name matching reads the whole name (a linear substring
+          // scan, so a copyleft name past the bound still classifies as
+          // copyleft); only the stored name is bounded (see work-budget.ts).
+          const fullName = parseLicenseFromPom(pomXml);
+          const classification = classifyJavaLicense(fullName);
+          const licenseName = boundedLicenseText(fullName);
 
           results.push({
             packageName,

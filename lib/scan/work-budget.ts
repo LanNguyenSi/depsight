@@ -232,6 +232,45 @@ export function textFits(ecosystem: string, kind: TextKind, value: unknown, limi
 }
 
 /**
+ * Longest license text a registry hands on, as the license scan stores it.
+ * A published license field is arbitrary text (npm once allowed a whole
+ * license block as a string, and PyPI accepts free text of any length), and
+ * the scan uses it as an object key and stores it twice per entry (the row and
+ * the scan's JSON payload; the summary keeps it as a key in memory), so its
+ * length multiplies into the key hashing, the dedupe and the payload of every
+ * entry that shares it; V8 hashes a string of more than 16,383 characters by
+ * its length alone, so equally long texts collide in every object. A real
+ * license identifier is a few dozen characters. Past the limit the text is
+ * kept truncated, unlike a name or a version, which is never cut: a cut
+ * version would be another version, while a cut license text still says which
+ * license it spells out. The truncation does not mark the scan as degraded:
+ * PyPI's `info.license` routinely carries a whole license text (scipy 55,281
+ * characters, matplotlib 74,656), so a note would keep the license scan's
+ * success time from ever advancing for every repository that depends on such
+ * a package.
+ */
+export const MAX_LICENSE_TEXT_CHARS = 256;
+
+/**
+ * The license text a registry sent, as the scan stores and classifies it: a
+ * value that is not a string passes through unchanged (for the caller to
+ * reject), a string passes unchanged up to `MAX_LICENSE_TEXT_CHARS`
+ * characters, a longer one is trimmed first (so padding never pushes a short
+ * identifier out of the bound or changes its classification) and, when it is
+ * still longer, cut to the first that many characters without a split
+ * surrogate pair (Postgres cannot store a lone surrogate) and without the
+ * blanks the cut may leave at its end (so the stored text and the text the
+ * classifier reads are the same). Nothing is noted as
+ * degraded. Call it where the registry text enters, before any preparation and
+ * before the classifier runs, so the stored entry and the summary key see one
+ * bounded text.
+ */
+export function boundedLicenseText(text: string): string {
+  if (typeof text !== 'string' || text.length <= MAX_LICENSE_TEXT_CHARS) return text;
+  return text.trim().slice(0, MAX_LICENSE_TEXT_CHARS).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+}
+
+/**
  * Steps of pairwise work in one scanner run, over all ecosystems: a workspace
  * pattern tested against a directory (one step per character compared and one
  * per pattern tried), a version requirement tested against a locked version

@@ -1,6 +1,7 @@
 import { createGitHubClient } from '@/lib/github';
 import { collectPythonDeps } from '@/lib/manifests/python';
 import { capDependencyEntries } from '@/lib/scan/entry-cap';
+import { boundedLicenseText } from '@/lib/scan/work-budget';
 import type { LicenseEntry } from './detector';
 import { COPYLEFT_LICENSES, classifyLicense, type LicenseClassification } from './classifier';
 import {
@@ -145,7 +146,9 @@ export async function scanPythonLicenses(
           }
 
           const data = JSON.parse(responseBody) as PyPIPackageInfo;
-          const rawLicense = data.info?.license ?? '';
+          // Bounded before normalization and the classifier: PyPI accepts
+          // free-text license fields of any length (see work-budget.ts).
+          const rawLicense = boundedLicenseText(data.info?.license ?? '');
           const resolved = resolvePythonLicense(rawLicense);
 
           licenses.push({
