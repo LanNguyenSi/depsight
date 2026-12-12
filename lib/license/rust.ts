@@ -116,7 +116,7 @@ export async function scanRustLicenses(
           const latestVersion = data.versions.length > 0 ? data.versions[0] : undefined;
           // Bounded before the dual-license reduction and the entry: a crate
           // can publish any string here (see work-budget.ts).
-          const spdxLicense = boundedLicenseText('rust', latestVersion?.license ?? 'UNKNOWN');
+          const spdxLicense = boundedLicenseText(latestVersion?.license ?? 'UNKNOWN');
           const resolved = resolveRustLicense(spdxLicense);
 
           licenses.push({

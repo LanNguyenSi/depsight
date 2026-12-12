@@ -88,7 +88,7 @@ describe('npm license scan: the repository own license', () => {
 // every entry (V8 hashes a string of more than 16383 characters by its
 // length alone, so equally long texts collide in every object). The license
 // scan now stores what the registry sent truncated to MAX_LICENSE_TEXT_CHARS
-// (256), before the classifier and the entry, and notes the run degraded.
+// (256), before the classifier and the entry, without noting the run degraded.
 describe('npm license scan: license texts past the limit', () => {
   const textFor = (name: string) => `${name}${'q'.repeat(20_000 - name.length)}`;
 
@@ -99,7 +99,7 @@ describe('npm license scan: license texts past the limit', () => {
   // Without the bound the scan classifies and keys a 20,000-character text
   // per entry (trim and upper-case of 80 MB, a summary key whose hash V8
   // takes by length alone above 16383 characters), and everything downstream
-  // of detectLicenses stores that text three times per entry.
+  // of detectLicenses stores that text twice per entry.
   const LIMIT_MS = 8_000;
 
   it('4000 packages with a 20,000-character license: under the bound, stored truncated', async () => {
@@ -121,7 +121,7 @@ describe('npm license scan: license texts past the limit', () => {
     expect(Object.keys(value.summary).length).toBe(4000);
     expect(Object.keys(value.summary).every((k) => k.length === 256)).toBe(true);
     expect(value.summary[textFor('p0').slice(0, 256)]).toBe(1);
-    expect(degraded).toBe('npm license texts: over 256 characters, stored truncated');
+    expect(degraded).toBeNull();
     expect((used.user + used.system) / 1000).toBeLessThan(LIMIT_MS);
   }, 120_000);
 });

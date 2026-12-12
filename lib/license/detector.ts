@@ -104,7 +104,7 @@ export async function detectLicenses(
                 const data = JSON.parse(latestBody) as { license?: string };
                 // Bounded before the classifier and the entry: the registry
                 // text is arbitrary published text (see work-budget.ts).
-                const detectedLicense = boundedLicenseText('npm', data.license ?? 'UNKNOWN');
+                const detectedLicense = boundedLicenseText(data.license ?? 'UNKNOWN');
                 const classification = classifyLicense(detectedLicense);
                 licenses.push({
                   ...entry,

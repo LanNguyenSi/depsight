@@ -148,7 +148,7 @@ export async function scanPythonLicenses(
           const data = JSON.parse(responseBody) as PyPIPackageInfo;
           // Bounded before normalization and the classifier: PyPI accepts
           // free-text license fields of any length (see work-budget.ts).
-          const rawLicense = boundedLicenseText('python', data.info?.license ?? '');
+          const rawLicense = boundedLicenseText(data.info?.license ?? '');
           const resolved = resolvePythonLicense(rawLicense);
 
           licenses.push({

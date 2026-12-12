@@ -78,6 +78,12 @@ describe('pickLatestGoVersion: versions past MAX_VERSION_CHARS', () => {
       note: SKIPPED,
     },
     {
+      what: 'an over-long version that would out-rank every other is skipped, not picked',
+      versions: ['v1.0.1', `v1.0.${'9'.repeat(300)}`],
+      picked: 'v1.0.1',
+      note: SKIPPED,
+    },
+    {
       what: 'a version of exactly the limit is kept and wins, byte-identical',
       versions: ['v1.0.1', atLimit],
       picked: atLimit,
@@ -110,15 +116,15 @@ describe('pickLatestGoVersion: versions past MAX_VERSION_CHARS', () => {
   });
 
   // The shape that made the pick quadratic: an unbounded version (60,000
-  // digits) wins the first comparison and is then parsed again on every
-  // later entry, about 12 seconds of CPU time on the largest list the Go
+  // digits, the highest of the list) wins the first comparison and is then
+  // parsed again on every later entry, about 12 seconds of CPU time on the largest list the Go
   // proxy lookup delivers (4 MiB, GO_PROXY_MAX_BYTES). Past the limit the
   // version is skipped before it is ever parsed, and a kept version is
   // parsed exactly once, so one pass costs one parse per entry. The bound
   // is 2000 ms: about twenty times what the bounded pick takes on a desktop
   // core here, and above what even a runner slowed by coverage needs.
   const MIB = 1_048_576;
-  const LONG = `v1.0.${'3'.repeat(59_998)}`; // 60,000 digits
+  const LONG = `v99999.0.${'3'.repeat(59_994)}`; // 60,000 characters, outranks every v1.* entry
 
   const bigList: string[] = [];
   {
@@ -133,7 +139,9 @@ describe('pickLatestGoVersion: versions past MAX_VERSION_CHARS', () => {
   bigList.splice(bigList.length >> 1, 0, LONG);
 
   it('a 4 MiB list with one 60,000-digit version: under 2000 ms of CPU time', async () => {
+    // The long version is the would-be winner: without the bound it is picked.
     const expected = bigList[bigList.length - 1];
+    expect(expected).not.toBe(LONG);
     const before = process.cpuUsage();
     const { value, degraded } = await trackDegraded(async () => pickLatestGoVersion(bigList));
     const used = process.cpuUsage(before);

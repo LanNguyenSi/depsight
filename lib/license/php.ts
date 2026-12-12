@@ -83,7 +83,6 @@ export async function scanPhpLicenses(
           // before the classifier and the entry (see work-budget.ts).
           const licenseArray = packageVersions[0].license;
           const detectedLicense = boundedLicenseText(
-            'php',
             licenseArray && licenseArray.length > 0 ? licenseArray[0] : 'UNKNOWN',
           );
           const classification = classifyLicense(detectedLicense);
