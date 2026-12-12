@@ -38,7 +38,9 @@ describe('RiskTimeline text alternative', () => {
   ] as const)('labels the chart and lists every data point in %s', (locale, label) => {
     const html = render(locale, createElement(RiskTimeline, { history }));
     expect(html).toMatch(new RegExp(`<div role="img" aria-label="${label}`));
-    const table = html.match(/<table class="sr-only">[\s\S]*<\/table>/)![0];
+    // A table ignores width: 1px, so the sr-only box must be a div around it.
+    expect(html).toMatch(/<div class="sr-only"><table>/);
+    const table = html.match(/<table>[\s\S]*<\/table>/)![0];
     expect(table.match(/<tr>/g)).toHaveLength(3);
     expect(table).toMatch(/<td>12<\/td><td>3<\/td><td>1<\/td><td>2<\/td>/);
     expect(table).toMatch(/<td>55<\/td><td>7<\/td><td>2<\/td><td>4<\/td>/);

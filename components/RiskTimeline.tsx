@@ -66,7 +66,7 @@ export function RiskTimeline({ history, height = 200 }: RiskTimelineProps) {
         })}
       >
       <ResponsiveContainer width="100%" height={height}>
-        <LineChart data={data} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+        <LineChart accessibilityLayer={false} data={data} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" />
           <XAxis
             dataKey="date"
@@ -129,7 +129,8 @@ export function RiskTimeline({ history, height = 200 }: RiskTimelineProps) {
         </LineChart>
       </ResponsiveContainer>
       </div>
-      <table className="sr-only">
+      <div className="sr-only">
+      <table>
         <caption>{t['timeline.title']}</caption>
         <thead>
           <tr>
@@ -152,6 +153,7 @@ export function RiskTimeline({ history, height = 200 }: RiskTimelineProps) {
           ))}
         </tbody>
       </table>
+      </div>
       <div className="flex justify-center gap-6 mt-3 text-[10px] text-gray-400">
         <span className="flex items-center gap-1.5">
           <span className="w-4 h-px bg-red-400/50 inline-block" /> {t['timeline.legendCritical']}

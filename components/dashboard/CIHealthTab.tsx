@@ -208,7 +208,7 @@ export function CIHealthTab({ repoId }: Props) {
                 return (
                   <div key={wf.workflowId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 border-b border-gray-800/50">
                     <HealthDot score={score} />
-                    <span className="text-xs text-gray-300 flex-1 min-w-[8rem] font-mono break-all sm:break-normal sm:truncate">{wf.name}</span>
+                    <span className="text-xs text-gray-300 flex-1 min-w-[8rem] font-mono break-words sm:break-normal sm:truncate">{wf.name}</span>
                     <span className={`text-xs tabular-nums ${wf.failRatePct > 20 ? 'text-red-400' : wf.failRatePct > 10 ? 'text-yellow-400' : 'text-gray-400'}`}>
                       {interpolate(t['ci.health.failPct'], { pct: wf.failRatePct })}
                     </span>

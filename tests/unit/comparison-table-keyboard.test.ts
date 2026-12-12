@@ -219,6 +219,9 @@ describe('RepoComparisonTable keyboard access', () => {
       expect(html).toContain("CVE, Dependencies");
       expect(html).not.toContain('OSV unreachable');
       expect(html).not.toContain('title=');
+      // The visible text, not only the aria-label, names the failing scanners.
+      const button = html.match(/<button type="button"[^>]*aria-expanded[^>]*>([\s\S]*?)<\/button>/)![1];
+      expect(button.replace(/<[^>]+>/g, '')).toContain('CVE, Dependencies');
     });
 
     it('lists scanner, error and last success once expanded', () => {
@@ -232,19 +235,22 @@ describe('RepoComparisonTable keyboard access', () => {
       expect(text).toContain('registry 503');
     });
 
-    it('toggles the open row on click without opening the repository', () => {
-      const cb = vi.fn();
-      direct.on = true;
-      direct.calls = 0;
-      direct.setters = [];
-      const root = RepoComparisonTable({ repos: failing, onSelectRepo: cb }) as ReactElement;
+    it('opens the row on click and stops the click from reaching the row handler', () => {
+      const root = failureTree();
       const row = findAll(root, 'tbody').flatMap((b) => findAll(b, 'tr'))[0];
       const button = findAll(row, 'button').find((b) => b.props['aria-expanded'] !== undefined)!;
       let stopped = false;
       (button.props.onClick as (e: unknown) => void)({ stopPropagation: () => { stopped = true; } });
       expect(stopped).toBe(true);
       expect(direct.setters[OPEN]).toHaveBeenCalledWith('r-1');
-      expect(cb).not.toHaveBeenCalled();
+    });
+
+    it('closes the panel when the open row is clicked again', () => {
+      direct.state = ['health', 'asc', 1, 'r-1'];
+      const row = findAll(failureTree(), 'tbody').flatMap((b) => findAll(b, 'tr'))[0];
+      const button = findAll(row, 'button').find((b) => b.props['aria-expanded'] !== undefined)!;
+      (button.props.onClick as (e: unknown) => void)({ stopPropagation: () => {} });
+      expect(direct.setters[OPEN]).toHaveBeenCalledWith(null);
     });
   });
 });
