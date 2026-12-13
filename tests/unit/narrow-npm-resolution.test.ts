@@ -1731,7 +1731,8 @@ describe('a lockfile entry with an edge to a name the same lockfile has no entry
     // map makes three members per K), so the budget is spread over twenty
     // lockfiles whose nodes, plus the 4 of the two base lockfiles, add up to
     // exactly the budget. A `selfEdge` adds one more edge (hub to itself,
-    // which has an entry).
+    // which has an entry) to the last lockfile only, so the case is one node
+    // over the budget and not twenty.
     const edgeHeavy = (selfEdge: boolean) => {
       const chunks = [...Array.from({ length: 19 }, () => 24_998), 25_016];
       const m = { ...manifests() };
@@ -1743,7 +1744,7 @@ describe('a lockfile entry with an edge to a name the same lockfile has no entry
           edges[`p${j}`] = '*';
           packages[`node_modules/p${j}`] = { version: '1.0.0' };
         }
-        if (selfEdge) edges.hub = '*';
+        if (selfEdge && i === chunks.length - 1) edges.hub = '*';
         packages['node_modules/hub'] = { version: '1.0.0', dependencies: edges };
         m[`big${i}/package.json`] = pkg({ name: `big${i}` });
         l[`big${i}/package-lock.json`] = JSON.stringify({ lockfileVersion: 3, packages });

@@ -399,8 +399,9 @@ export const MAX_COMPOSER_JSON_CONTAINERS = 800_000;
  * file of many distinct keys is one container, so the container limit does not
  * bound its key count: a 1 MiB `package.json` of distinct keys held 187 MiB of
  * heap over sixteen parses, about 8.7 times its bytes per parse, and the run
- * noted nothing. Real lockfiles measured hold 17,800 to 23,600 members per
- * MiB, and the densest legitimate prepared lock 50,500 of them, so a
+ * noted nothing. Real lockfiles measured on a sample hold about 18,000 to
+ * 28,000 members per MiB (the densest of them is npm/cli's `package-lock.json`
+ * at 28,177), and the densest legitimate prepared lock 50,500 of them, so a
  * legitimate file at its byte limit stays below this (50,500 in 1 MiB, well
  * above the real ones). A `:` inside a string literal is not counted, and one
  * at depth 0 (outside any object or array, which is no JSON) either; the

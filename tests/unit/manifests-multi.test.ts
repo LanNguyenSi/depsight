@@ -5,6 +5,7 @@ import { collectGoDeps, parseGoModuleName } from '@/lib/manifests/go';
 import { collectJavaDeps } from '@/lib/manifests/java';
 import { collectRustDeps } from '@/lib/manifests/rust';
 import { collectPhpDeps } from '@/lib/manifests/php';
+import { trackDegraded } from '@/lib/scan/degraded';
 
 type Octokit = Parameters<typeof collectPythonDeps>[0];
 
@@ -382,5 +383,28 @@ describe('collectPhpDeps', () => {
     });
     const deps = await collectPhpDeps(oct, 'o', 'r', ['composer.json', 'pkg/composer.json']);
     expect(deps.map((d) => d.name)).toEqual(['guzzlehttp/guzzle']);
+  });
+
+  // One object of many distinct keys is one container, so this file passes the
+  // container limit of the row above and it is the member count that turns it
+  // away. The note is what the scanner run reports for it (`trackDegraded`, the
+  // scope a scanner opens), so a refused file is not read as an empty manifest.
+  it('reads no dependencies from a composer.json over the JSON member limit, and says which limit refused it', async () => {
+    const keys = Array.from({ length: 104_000 }, (_, i) => `"${String(i).padStart(5, '0')}":1`).join(',');
+    const dense = `{"require":{"monolog/monolog":"^2.0"},"extra":{${keys}}}`;
+    const oct = octokitWith({
+      'composer.json': dense,
+      'pkg/composer.json': JSON.stringify({ require: { 'guzzlehttp/guzzle': '^7.0' } }),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { value: deps, degraded } = await trackDegraded(() =>
+        collectPhpDeps(oct, 'o', 'r', ['composer.json', 'pkg/composer.json']),
+      );
+      expect(deps.map((d) => d.name)).toEqual(['guzzlehttp/guzzle']);
+      expect(degraded).toBe('php JSON members over the file limit: a file with more than 100000 JSON members was not read');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
