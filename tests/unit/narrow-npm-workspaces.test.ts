@@ -1118,9 +1118,10 @@ describe('workspace: adversarial lockfiles never widen a drop', () => {
   });
 
   it('a huge packages map: answered quickly and as for the small one', () => {
-    // 90,000 entries: a big map the container pre-pass still lets through (a
-    // file of more than 100,000 JSON containers is never parsed at all).
-    const FILLER = 90_000;
+    // 40,000 entries: a big map the container and member pre-pass still lets
+    // through (a file of more than 100,000 JSON containers or members is
+    // never parsed at all; every filler is a key and a `version` member).
+    const FILLER = 40_000;
     const p = lockPackages();
     for (const k of ['node_modules/a', 'node_modules/b', 'packages/a', 'packages/b']) delete p[k];
     for (let i = 0; i < FILLER; i++) p[`node_modules/f${i}`] = { version: '1.0.0' };

@@ -1589,8 +1589,34 @@ describe('input work limits: text that made a parser take more than linear time'
   const spellings = (n: number) =>
     range(n).map((v) => [...'composer.json'].map((ch, at) => ((v >> at) & 1 ? ch.toUpperCase() : ch)).join(''));
   const negated = [...range(900).map(() => 'x'), ...range(100).map(() => `!x${'*'.repeat(1020)}y`)];
+  // 62 two-character JSON keys, 7 bytes per member: 1600 blocks of them make a
+  // file of 99,200 members in 694 KB, so 21 such files (14.6 MB) stay inside
+  // the 16 MiB of content one run takes and it is the member count that closes
+  // it. The keys repeat; only their count counts here.
+  const JUNK_KEYS = [...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'].map((c) => `"k${c}":1`).join(',');
+  /** `blocks` blocks of those keys, joined so the whole object is valid JSON. */
+  const junkMembers = (blocks: number) => Array.from({ length: blocks }, () => JUNK_KEYS).join(',');
+  /** A `package-lock.json` of `blocks` x 62 junk members beside one entry installing `name` at `version`. */
+  const membersLock = (blocks: number, name: string, version: string) =>
+    `{"lockfileVersion":3,"packages":{"":{},"z":{${junkMembers(blocks)}},"node_modules/${name}":{"version":"${version}"}}}`;
+  /** A `package-lock.json` whose only entry installs `name` at `version` (5 members). */
+  const oneEntryLock = (name: string, version: string) =>
+    `{"lockfileVersion":3,"packages":{"":{},"node_modules/${name}":{"version":"${version}"}}}`;
+  /** A `package.json` declaring `name` with `range`, so the scan reads the locked version from its lockfile and the floor without it. */
+  const declares = (name: string, range: string) => JSON.stringify({ name: 'p', dependencies: { [name]: range } });
 
-  const SHAPES = [
+  interface Shape {
+    shape: string;
+    files: () => Record<string, string>;
+    limitMs: number;
+    degraded: string | null;
+    /** npm `name@version` queries the scan must have made. */
+    queried?: string[];
+    /** npm `name@version` queries the scan must not have made. */
+    notQueried?: string[];
+  }
+
+  const SHAPES: Shape[] = [
     {
       shape: 'a uv.lock that names one package 15,000 times, the first time with a version of 400,000 digits',
       files: () => ({
@@ -1748,6 +1774,97 @@ describe('input work limits: text that made a parser take more than linear time'
       degraded: 'php JSON containers over the file limit: a file with more than 100000 JSON containers was not read',
     },
     {
+      // One object of many distinct keys: one container, so the container
+      // count passes it while its parse would hold 8.7 times its bytes; the
+      // member count turns it away before the parse.
+      shape: 'a package.json of 1 MiB that is one object of 104,000 distinct keys',
+      files: () => ({
+        'package.json': `{"name":"app","dependencies":{"left-pad":"1.3.0"},"junk":{${range(104_000).map((i) => `"${String(i).padStart(5, '0')}":1`).join(',')}}}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'npm JSON members over the file limit: a file with more than 100000 JSON members was not read',
+    },
+    {
+      shape: 'a composer.json of 1 MiB that is one object of 104,000 distinct keys',
+      files: () => ({
+        'composer.json': `{"require":{"a/b":"1.0"},"junk":{${range(104_000).map((i) => `"${String(i).padStart(5, '0')}":1`).join(',')}}}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'php JSON members over the file limit: a file with more than 100000 JSON members was not read',
+    },
+    {
+      // Every lockfile stays under the member limit of a file; the count only
+      // passes the scan limit because each lockfile is parsed (and counted)
+      // twice, once for the repo-wide resolution and once for the narrow
+      // override, as in the 16-lockfile container row above.
+      shape: '16 projects with 16 lockfiles of 70,000 members each, below the file limit and past the scan limit',
+      files: () =>
+        Object.fromEntries(
+          dirs(16).flatMap((d) => [
+            [`${d}package.json`, pkg({ 'left-pad': '1.3.0' })],
+            [`${d}package-lock.json`, `{"lockfileVersion":3,"packages":{"":{},"z":{${range(70_000).map((i) => `"k${String(i).padStart(5, '0')}":1`).join(',')}},"node_modules/left-pad":{"version":"1.3.0"}}}`],
+          ]),
+        ),
+      limitMs: 3_000,
+      degraded: 'npm JSON members over the scan limit: a file past 2000000 JSON members of the scan was not read',
+    },
+    {
+      // The first 20 lockfiles fit the run's 2,000,000 members (66 of them in
+      // the 22 manifests) and the 21st would pass the limit, so it is refused
+      // and takes the rest of the run's room with it. The small lockfile that
+      // comes after it in the read order is refused too: late-dep is queried at
+      // the floor its manifest declares and not at the version its own lockfile
+      // installs. That early-dep is queried at the version the lockfiles before
+      // the refusal install is what pins this to the closing of the run and not
+      // to a run that read no lockfile at all.
+      shape: '21 projects of 99,206-member lockfiles past the scan member limit, then a small lockfile the closed run refuses',
+      files: () => ({
+        ...Object.fromEntries(
+          dirs(21).flatMap((d) => [
+            [`${d}package.json`, declares('early-dep', '^9.0.0')],
+            [`${d}package-lock.json`, membersLock(1600, 'early-dep', '9.9.9')],
+          ]),
+        ),
+        'zz/package.json': declares('late-dep', '^9.0.0'),
+        'zz/package-lock.json': oneEntryLock('late-dep', '9.9.9'),
+      }),
+      limitMs: 8_000,
+      degraded: 'npm JSON members over the scan limit: a file past 2000000 JSON members of the scan was not read',
+      queried: ['early-dep@9.9.9', 'late-dep@9.0.0'],
+      notQueried: ['late-dep@9.9.9'],
+    },
+    {
+      // The same closing for the container count, on files of 282 KB instead of
+      // 694 KB: the 10 lockfiles before the 11th fit the run's 1,000,000
+      // containers, the 11th is refused and closes the run, and the small
+      // lockfile after it is refused too.
+      shape: '11 projects of 99,006-container lockfiles past the scan container limit, then a small lockfile the closed run refuses',
+      files: () => ({
+        ...Object.fromEntries(
+          dirs(11).flatMap((d) => [
+            [`${d}package.json`, declares('early-dep', '^9.0.0')],
+            [`${d}package-lock.json`, `{"lockfileVersion":3,"packages":{"":{},"z":[${'{},'.repeat(94_000)}{}],"node_modules/early-dep":{"version":"9.9.9"}}}`],
+          ]),
+        ),
+        'zz/package.json': declares('late-dep', '^9.0.0'),
+        'zz/package-lock.json': oneEntryLock('late-dep', '9.9.9'),
+      }),
+      limitMs: 4_000,
+      degraded: 'npm JSON containers over the scan limit: a file past 1000000 JSON containers of the scan was not read',
+      queried: ['early-dep@9.9.9', 'late-dep@9.0.0'],
+      notQueried: ['late-dep@9.9.9'],
+    },
+    {
+      // control: the member count skips string literals, so 500,000 colons
+      // quoted inside one description do not add a member
+      shape: 'control: a package.json whose description field quotes 500,000 colons',
+      files: () => ({
+        'package.json': `{"name":"app","version":"1.0.0","description":"${':'.repeat(500_000)}","dependencies":{"left-pad":"1.3.0"}}`,
+      }),
+      limitMs: 2_000,
+      degraded: null,
+    },
+    {
       // control: the count skips string literals, so a field that quotes a
       // template with braces is read like any other text
       shape: 'control: a package.json whose description field quotes a template with braces',
@@ -1781,14 +1898,19 @@ describe('input work limits: text that made a parser take more than linear time'
     },
   ];
 
-  it.each(SHAPES)('$shape: under $limitMs ms of CPU time', async ({ files, limitMs, degraded: note }) => {
-    stubOsv();
+  it.each(SHAPES)('$shape: under $limitMs ms of CPU time', async ({ files, limitMs, degraded: note, queried, notQueried }) => {
+    const osv = stubOsv();
     const repo = files();
     const before = process.cpuUsage();
     const { degraded } = await scan({ files: repo });
     const used = process.cpuUsage(before);
 
     expect(degraded).toBe(note);
+    if (queried || notQueried) {
+      const npm = osv.queries.filter((q) => q.ecosystem === 'npm').map((q) => `${q.name}@${q.version}`);
+      for (const q of queried ?? []) expect(npm).toContain(q);
+      for (const q of notQueried ?? []) expect(npm).not.toContain(q);
+    }
     expect((used.user + used.system) / 1000).toBeLessThan(limitMs);
   }, 120_000);
 });

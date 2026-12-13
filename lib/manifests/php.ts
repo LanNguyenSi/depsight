@@ -2,8 +2,10 @@ import { fetchManifestContents, type Octokit } from '@/lib/manifest-discovery';
 import { isNothingThere, noteDegraded } from '@/lib/scan/degraded';
 import {
   MAX_COMPOSER_JSON_CONTAINERS,
+  MAX_COMPOSER_JSON_MEMBERS,
   MAX_COMPOSER_LOCK_BYTES,
   MAX_JSON_CONTAINERS_PER_FILE,
+  MAX_JSON_MEMBERS_PER_FILE,
   admitFileContent,
   capFileDeclarations,
   createDeclarationBudget,
@@ -46,7 +48,7 @@ function requireEntries(require: object): Array<[string, string]> {
  */
 export function parseComposerJson(content: string): ComposerDep[] {
   const deps: ComposerDep[] = [];
-  if (!jsonStructureFits('php', content, MAX_JSON_CONTAINERS_PER_FILE)) return deps;
+  if (!jsonStructureFits('php', content, MAX_JSON_CONTAINERS_PER_FILE, MAX_JSON_MEMBERS_PER_FILE)) return deps;
 
   let parsed: Record<string, unknown>;
   try {
@@ -134,7 +136,7 @@ export function composerConstraintFloor(constraint: string): string {
 
 /** `require` entries of a composer.json as raw constraints; php and ext-* are skipped. */
 function parseComposerRequire(content: string): Array<[string, string]> {
-  if (!jsonStructureFits('php', content, MAX_JSON_CONTAINERS_PER_FILE)) return [];
+  if (!jsonStructureFits('php', content, MAX_JSON_CONTAINERS_PER_FILE, MAX_JSON_MEMBERS_PER_FILE)) return [];
   try {
     const parsed = JSON.parse(content) as { require?: unknown };
     const req = parsed.require;
@@ -229,7 +231,7 @@ async function fetchComposerLocks(
  * (`jsonStructureFits`), which keeps the file unparsed.
  */
 export function parseComposerLock(content: string): Map<string, string> {
-  if (!jsonStructureFits('php', content, MAX_COMPOSER_JSON_CONTAINERS)) {
+  if (!jsonStructureFits('php', content, MAX_COMPOSER_JSON_CONTAINERS, MAX_COMPOSER_JSON_MEMBERS)) {
     throw new SyntaxError('composer.lock over the JSON structure limit');
   }
   const parsed = JSON.parse(content) as unknown;
