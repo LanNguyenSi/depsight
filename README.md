@@ -27,7 +27,7 @@ Full feature list, including known limitations, in [docs/features.md](docs/featu
 
 ## Quick start
 
-Prerequisites: Docker Engine 25 or later with Compose 2.24 or later and the buildx plugin. The reasons for these minimums are in [docs/configuration.md](docs/configuration.md#docker-version-minimums).
+Prerequisites: Docker Engine 25 or later with the buildx plugin to run one of the production stacks ([Self-hosting](docs/configuration.md#self-hosting): their healthcheck uses `start_interval`, which needs Engine 25); the quick start below needs Compose 2.24 or later and no more. The reasons for these minimums are in [docs/configuration.md](docs/configuration.md#docker-version-minimums).
 
 ```bash
 git clone https://github.com/LanNguyenSi/depsight.git

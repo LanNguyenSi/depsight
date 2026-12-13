@@ -7,7 +7,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKUP_SCRIPT="$SCRIPT_DIR/backup.sh"
 
-WORKDIR="$(mktemp -d)"
+# TMPDIR is honoured so the driver also runs where the default temp dir is not
+# writable (a BSD mktemp -d without a template ignores TMPDIR).
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/backup.test.XXXXXX")"
 trap 'rm -rf "$WORKDIR"' EXIT
 FAKE_BIN="$WORKDIR/bin"
 mkdir -p "$FAKE_BIN"
@@ -44,8 +46,9 @@ case "\$*" in
   # scripts/check-running-stack.sh: the containers of the project (FAKE_IDS, none by
   # default) and the compose labels of each (FAKE_INSPECT_OUT: "<project> <config_files>")
   # ps -a -q lists every container of the project, ps -q only the running ones (FAKE_IDS);
-  # FAKE_STOPPED_IDS are the stopped ones
-  *" ps -a -q") [ "\${FAKE_PSQ_FAIL:-0}" = 1 ] && exit 1; for id in \${FAKE_IDS:-} \${FAKE_STOPPED_IDS:-}; do echo "\$id"; done; exit 0 ;;
+  # FAKE_STOPPED_IDS are the stopped ones; when FAKE_PSQ_FAIL=1 the call exits 1 and writes
+  # FAKE_PSQ_ERR (if set) to stderr, the way compose reports an unreadable file
+  *" ps -a -q") if [ "\${FAKE_PSQ_FAIL:-0}" = 1 ]; then [ -n "\${FAKE_PSQ_ERR:-}" ] && printf '%s\n' "\$FAKE_PSQ_ERR" >&2; exit 1; fi; for id in \${FAKE_IDS:-} \${FAKE_STOPPED_IDS:-}; do echo "\$id"; done; exit 0 ;;
   *" ps -q") [ "\${FAKE_PSQ_FAIL:-0}" = 1 ] && exit 1; for id in \${FAKE_IDS:-}; do echo "\$id"; done; exit 0 ;;
   inspect\ *) [ "\${FAKE_INSPECT_FAIL:-0}" = 1 ] && exit 1; var="FAKE_INSPECT_OUT_\${*: -1}"; printf '%s\n' "\${!var:-\${FAKE_INSPECT_OUT:-}}"; exit 0 ;;
   # make prod / prod-down reach the stub only after the guard let them through
@@ -489,6 +492,36 @@ no_inspect() { ! grep -q '^inspect ' "$FAKE_DOCKER_LOG"; }
     pass "(p5b) guard: COMPOSE_GUARD_FORCE empty, 0, true and no do not skip the check, yes does"
   else
     fail "(p5b) guard override values: $rcs / yes=$rc"
+  fi
+}
+
+# (p5c) ps fails because compose cannot read the file (a required variable has no
+# value, the fresh-host case with no .env): the message names the variable and .env
+# and not the override, because the guarded compose command fails on the same file
+COMPOSE_INTERP_ERR='error while interpolating services.db.environment.POSTGRES_PASSWORD: required variable POSTGRES_PASSWORD is missing a value: set POSTGRES_PASSWORD in .env (an existing database keeps its current password, depsight if you never changed it)'
+{
+  run_guard "$SELF_FILE" FAKE_PSQ_FAIL=1 FAKE_PSQ_ERR="$COMPOSE_INTERP_ERR"
+  if [ "$rc" -eq 2 ] \
+    && grep -q "required variable POSTGRES_PASSWORD is missing a value" <<< "$out_text" \
+    && grep -q "POSTGRES_PASSWORD is required by the file and has no value" <<< "$out_text" \
+    && grep -q "set POSTGRES_PASSWORD in the .env next to" <<< "$out_text" \
+    && ! grep -q "COMPOSE_GUARD_FORCE" <<< "$out_text"; then
+    pass "(p5c) guard: a compose file that cannot be interpolated names the missing variable and .env, not the override"
+  else
+    fail "(p5c) guard missing variable: rc=$rc out=$out_text"
+  fi
+}
+
+# (p5d) any other ps failure keeps the compose answer and the old message with the
+# override hint (the two cases of p5c and p5d must stay distinguishable)
+{
+  run_guard "$SELF_FILE" FAKE_PSQ_FAIL=1 FAKE_PSQ_ERR='error during connect: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.24/containers/json": dial unix /var/run/docker.sock: connect: no such file or directory'
+  if [ "$rc" -eq 2 ] && grep -q 'error during connect' <<< "$out_text" \
+    && grep -q "docker compose could not list the containers of" <<< "$out_text" \
+    && grep -q "Set COMPOSE_GUARD_FORCE=1 to skip this check" <<< "$out_text"; then
+    pass "(p5d) guard: another compose ps failure keeps the compose answer and the override hint"
+  else
+    fail "(p5d) guard other ps failure: rc=$rc out=$out_text"
   fi
 }
 

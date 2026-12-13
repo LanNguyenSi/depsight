@@ -40,8 +40,12 @@
 #     attributed to a file: refused too, because the commands guarded here are
 #     destructive; the override below is the way through.
 #   - `docker compose ps` or `docker inspect` failing is refused: an unanswered
-#     question is not a yes. (docker-compose.yml needs POSTGRES_PASSWORD from .env
-#     to be read at all; without it `make prod` fails by itself too.)
+#     question is not a yes. When `ps` fails because compose cannot even read the
+#     file (a required variable such as POSTGRES_PASSWORD has no value, so the
+#     file cannot be interpolated), the message names the variable and the .env to
+#     set it in, not the override: the guarded compose command reads the same
+#     file and fails the same way, so the override below is not the way through
+#     here. Any other `ps` or `inspect` failure keeps the override hint.
 #
 # Environment:
 #   COMPOSE_GUARD_FORCE  `1` or `yes` skips the check (a note goes to stderr); any other
@@ -79,8 +83,36 @@ case "${COMPOSE_GUARD_FORCE:-}" in
     ;;
 esac
 
-ids="$(docker compose -f "$file" ps -a -q)" \
-  || refuse "docker compose could not list the containers of $file (see the error above); nothing was changed. Set COMPOSE_GUARD_FORCE=1 to skip this check"
+# Compose interpolates the file before it can list anything: `${POSTGRES_PASSWORD:?}`
+# in docker-compose.yml makes even `ps` fail while the variable has no value. That
+# failure is not this guard's question and the override would not pass it (the
+# guarded compose command reads the file the same way), so the message names the
+# variable and .env instead of the override.
+ps_err="$(mktemp "${TMPDIR:-/tmp}/check-running-stack.XXXXXX")" \
+  || refuse "could not create a temporary file to read the docker compose answer; nothing was changed"
+trap 'rm -f "$ps_err"' EXIT
+if ! ids="$(docker compose -f "$file" ps -a -q 2>"$ps_err")"; then
+  ps_out="$(cat "$ps_err")"
+  rm -f "$ps_err"
+  [ -z "$ps_out" ] || printf '%s\n' "$ps_out" >&2
+  missing_var=""
+  unreadable=0
+  if [[ "$ps_out" =~ required\ variable\ ([A-Za-z_][A-Za-z0-9_]*)\ is\ missing\ a\ value ]]; then
+    unreadable=1; missing_var="${BASH_REMATCH[1]}"
+  elif [[ "$ps_out" =~ missing\ compose\ environment\ variable:\ ([A-Za-z_][A-Za-z0-9_]*) ]]; then
+    unreadable=1; missing_var="${BASH_REMATCH[1]}"
+  elif [[ "$ps_out" == *"error while interpolating"* ]]; then
+    unreadable=1
+  fi
+  if [ "$unreadable" = 1 ]; then
+    if [ -n "$missing_var" ]; then
+      refuse "docker compose could not read $file: $missing_var is required by the file and has no value (its message is above), so the containers of the project could not be listed; set $missing_var in the .env next to $file (compose reads it from the file's directory; a value exported in the shell works too) and run the command again. Nothing was changed."
+    fi
+    refuse "docker compose could not read $file: the file cannot be interpolated (its message is above), which usually means a required variable has no value; set it in the .env next to $file and run the command again. Nothing was changed."
+  fi
+  refuse "docker compose could not list the containers of $file (see the error above); nothing was changed. Set COMPOSE_GUARD_FORCE=1 to skip this check"
+fi
+rm -f "$ps_err"
 
 while IFS= read -r id; do
   [ -n "$id" ] || continue
