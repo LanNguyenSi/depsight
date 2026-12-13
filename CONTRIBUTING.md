@@ -63,4 +63,4 @@ the compose network.
 
 Match the surrounding code. Prefer small, reviewable diffs.
 
-The formatting tools are pinned devDependencies (prettier, husky, lint-staged), so `npx` never fetches a moving version: `npm run format` and `npm run format:check` run the pinned prettier over the repo config (`prettier.config.js`). `make hooks` sets up the pre-commit hook: it installs husky 9 (`.husky/_` plus `core.hooksPath`) and copies `.husky-pre-commit` to `.husky/pre-commit`, which runs the pinned lint-staged (`lint-staged.config.js`) over the staged files only.
+The formatting tools are pinned devDependencies (prettier, husky, lint-staged), so `npx` never fetches a moving version: `npm run format` and `npm run format:check` run the pinned prettier over the repo config (`prettier.config.js`). `make hooks` sets up the pre-commit hook: it installs husky 9 (`.husky/_` plus `core.hooksPath`) and copies `.husky-pre-commit` to `.husky/pre-commit`, which runs the pinned lint-staged (`lint-staged.config.js`) over the staged files only. `make hooks` and the hook run on the host, not in the dev container, and lint-staged 17 needs Node 22.22.1 or later there.
