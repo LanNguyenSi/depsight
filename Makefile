@@ -93,11 +93,11 @@ test: ## Run tests (in container)
 lint: ## Run linting and type-checking (in container)
 	$(RUN) sh -c 'npm run lint && npx tsc --noEmit'
 
-format: ## Format code (in container)
-	$(RUN) npx prettier --write .
+format: ## Format code (in container, pinned prettier)
+	$(RUN) npm run format
 
-format-check: ## Check code formatting (in container)
-	$(RUN) npx prettier --check .
+format-check: ## Check code formatting (in container, pinned prettier)
+	$(RUN) npm run format:check
 
 ci: format-check lint test ## Run all CI checks (format, lint, test)
 
@@ -107,8 +107,8 @@ install: ## Install dependencies locally (no Docker)
 	npm ci
 	npx prisma generate
 
-hooks: ## Set up Git pre-commit hooks (Husky + lint-staged)
-	npx husky init
+hooks: ## Set up Git pre-commit hooks (husky 9 + pinned lint-staged)
+	npx --no-install husky
 	cp .husky-pre-commit .husky/pre-commit
 	chmod +x .husky/pre-commit
 

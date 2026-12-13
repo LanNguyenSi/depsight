@@ -78,12 +78,12 @@ make backup-selfhost   # Same as make backup, for the self-hosting docker-compos
 make restore-selfhost  # Same as make restore, for docker-compose.yml, without the schema step (apply it afterwards)
 make test          # Run tests inside the dev container
 make lint          # Lint + type-check inside the dev container
-make format        # Prettier (write) inside the dev container
-make format-check  # Prettier (check) inside the dev container
+make format        # Prettier (write) inside the dev container, the pinned version (npm run format)
+make format-check  # Prettier (check) inside the dev container, the pinned version (npm run format:check)
 make ci            # format-check, lint, type-check and test in the dev container (not the same set as the GitHub CI)
 make build         # Production build inside the dev container
 make install       # npm ci and prisma generate locally, no Docker
-make hooks         # Set up the Husky pre-commit hook (lint-staged)
+make hooks         # Set up the Husky 9 pre-commit hook (pinned husky and lint-staged)
 make clean         # Remove node_modules, .next, dist, build and coverage
 ```
 
