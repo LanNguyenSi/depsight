@@ -1748,6 +1748,51 @@ describe('input work limits: text that made a parser take more than linear time'
       degraded: 'php JSON containers over the file limit: a file with more than 100000 JSON containers was not read',
     },
     {
+      // One object of many distinct keys: one container, so the container
+      // count passes it while its parse would hold 8.7 times its bytes; the
+      // member count turns it away before the parse.
+      shape: 'a package.json of 1 MiB that is one object of 104,000 distinct keys',
+      files: () => ({
+        'package.json': `{"name":"app","dependencies":{"left-pad":"1.3.0"},"junk":{${range(104_000).map((i) => `"${String(i).padStart(5, '0')}":1,`).join('')}0}}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'npm JSON members over the file limit: a file with more than 100000 JSON members was not read',
+    },
+    {
+      shape: 'a composer.json of 1 MiB that is one object of 104,000 distinct keys',
+      files: () => ({
+        'composer.json': `{"require":{"a/b":"1.0"},"junk":{${range(104_000).map((i) => `"${String(i).padStart(5, '0')}":1,`).join('')}0}}`,
+      }),
+      limitMs: 2_000,
+      degraded: 'php JSON members over the file limit: a file with more than 100000 JSON members was not read',
+    },
+    {
+      // Every lockfile stays under the member limit of a file; the count only
+      // passes the scan limit because each lockfile is parsed (and counted)
+      // twice, once for the repo-wide resolution and once for the narrow
+      // override, as in the 16-lockfile container row above.
+      shape: '16 projects with 16 lockfiles of 70,000 members each, below the file limit and past the scan limit',
+      files: () =>
+        Object.fromEntries(
+          dirs(16).flatMap((d) => [
+            [`${d}package.json`, pkg({ 'left-pad': '1.3.0' })],
+            [`${d}package-lock.json`, `{"lockfileVersion":3,"packages":{"":{},"z":{${range(70_000).map((i) => `"k${String(i).padStart(5, '0')}":1,`).join('')}0},"node_modules/left-pad":{"version":"1.3.0"}}}`],
+          ]),
+        ),
+      limitMs: 3_000,
+      degraded: 'npm JSON members over the scan limit: a file past 2000000 JSON members of the scan was not read',
+    },
+    {
+      // control: the member count skips string literals, so 500,000 colons
+      // quoted inside one description do not add a member
+      shape: 'control: a package.json whose description field quotes 500,000 colons',
+      files: () => ({
+        'package.json': `{"name":"app","version":"1.0.0","description":"${':'.repeat(500_000)}","dependencies":{"left-pad":"1.3.0"}}`,
+      }),
+      limitMs: 2_000,
+      degraded: null,
+    },
+    {
       // control: the count skips string literals, so a field that quotes a
       // template with braces is read like any other text
       shape: 'control: a package.json whose description field quotes a template with braces',

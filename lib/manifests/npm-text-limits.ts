@@ -8,7 +8,7 @@
 // to the same pass for its values: no reader of it has to ask how long a
 // `name`, a `resolved` or any other of its strings is.
 import { noteDegraded } from '@/lib/scan/degraded';
-import { jsonStructureFits, textFits, MAX_JSON_CONTAINERS_PER_FILE } from '@/lib/scan/work-budget';
+import { jsonStructureFits, textFits, MAX_JSON_CONTAINERS_PER_FILE, MAX_JSON_MEMBERS_PER_FILE } from '@/lib/scan/work-budget';
 import {
   MAX_NPM_JSON_KEY_CHARS,
   MAX_NPM_NAME_CHARS,
@@ -82,8 +82,9 @@ function overlongText(text: string, keyLimit: number, valueLimit: number): 'key'
  * The JSON structure of the file is bounded before the parse runs
  * (`jsonStructureFits`, always, whether or not the length pass below takes
  * the short way out): a file with more than `MAX_JSON_CONTAINERS_PER_FILE`
- * containers, or nested deeper than `MAX_JSON_NESTING_DEPTH`, or past the
- * per-scan container budget, is not parsed. A file with an object key over
+ * containers or `MAX_JSON_MEMBERS_PER_FILE` members, or nested deeper than
+ * `MAX_JSON_NESTING_DEPTH`, or past the per-scan container or member budget,
+ * is not parsed. A file with an object key over
  * `MAX_NPM_JSON_KEY_CHARS` is not parsed either, nor is a lockfile with any
  * string over `MAX_NPM_SPEC_TEXT_CHARS` (a real one holds versions, URLs,
  * hashes and short ranges; a package.json may hold one long spec, which stays
@@ -91,7 +92,7 @@ function overlongText(text: string, keyLimit: number, valueLimit: number): 'key'
  * treats the file as unreadable, and the scan is noted as degraded.
  */
 export function parseNpmJson(content: string, lockfile = false): unknown {
-  if (!jsonStructureFits('npm', content, MAX_JSON_CONTAINERS_PER_FILE)) {
+  if (!jsonStructureFits('npm', content, MAX_JSON_CONTAINERS_PER_FILE, MAX_JSON_MEMBERS_PER_FILE)) {
     throw new SyntaxError('JSON structure over the limit');
   }
   const overlong = overlongText(content, MAX_NPM_JSON_KEY_CHARS, lockfile ? MAX_NPM_SPEC_TEXT_CHARS : Infinity);

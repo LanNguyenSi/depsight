@@ -706,10 +706,11 @@ describe('the baseline version is installed by no fetched lockfile', () => {
 
   // The node budget is one total across all fetched lockfiles. `withNodes(total)`
   // adds projects (no dependencies) whose lockfiles hold exactly `total` nodes
-  // together, in chunks below the container limit of a single file (a file of
-  // over 100,000 JSON containers is never parsed), on top of the 4 nodes of the
-  // base fixture. A `packages` map counts its root entry too.
-  const CHUNK = 50_000;
+  // together, in chunks below the container and member limits of a single file
+  // (a file of over 100,000 JSON containers or members is never parsed; each
+  // node is a key and, with its `version` entry, two members), on top of the 4
+  // nodes of the base fixture. A `packages` map counts its root entry too.
+  const CHUNK = 40_000;
   const withNodes = (shape: 'packages' | 'dependencies', total: number) => {
     const m = manifests();
     const l = locks();
@@ -1726,12 +1727,13 @@ describe('a lockfile entry with an edge to a name the same lockfile has no entry
   describe('the edges count toward the total node budget', () => {
     // The hub entry has one edge to each of K entries (and K entries): each
     // lockfile holds 2K + 2 nodes (root, hub, K entries, K edges) and stays
-    // below the container limit of a single file, so the budget is spread
-    // over six lockfiles whose nodes, plus the 4 of the two base lockfiles,
-    // add up to exactly the budget. A `selfEdge` adds one more edge (hub to
-    // itself, which has an entry).
+    // below the container and member limits of a single file (the hub's edge
+    // map makes three members per K), so the budget is spread over twenty
+    // lockfiles whose nodes, plus the 4 of the two base lockfiles, add up to
+    // exactly the budget. A `selfEdge` adds one more edge (hub to itself,
+    // which has an entry).
     const edgeHeavy = (selfEdge: boolean) => {
-      const chunks = [99_994, 99_994, 99_994, 99_994, 99_994, 22 + (selfEdge ? 1 : 0)];
+      const chunks = [...Array.from({ length: 19 }, () => 24_998), 25_016];
       const m = { ...manifests() };
       const l = { ...locks() };
       for (const [i, K] of chunks.entries()) {
