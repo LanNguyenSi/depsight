@@ -12,7 +12,7 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -26,7 +26,7 @@ jobs:
     name: Type Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -39,7 +39,7 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -55,7 +55,7 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -88,7 +88,7 @@ jobs:
     env:
       DEPSIGHT_TEST_DATABASE_URL: postgresql://depsight:depsight@localhost:5432/depsight
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -101,7 +101,7 @@ jobs:
     name: Backup scripts (shellcheck, stub tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - name: shellcheck
         run: shellcheck scripts/*.sh docker/entrypoint.dev.sh
       - name: backup.sh against a stubbed docker
@@ -131,7 +131,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
@@ -152,7 +152,7 @@ jobs:
       matrix:
         node-version: [22, 24]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node-version }}
@@ -170,7 +170,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5.1.0
       # The image proof of the build-time CSP: the script builds the image with two probe origins,
       # starts it with throwaway credentials and no database, asserts the exact frame-ancestors
       # header on its answers, then builds again with an invalid value and requires the build to
