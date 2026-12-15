@@ -74,11 +74,13 @@ jobs:
         # REPO-SPECIFIC (3 of 3, deviation from the template): the install
         # output is registry-influenced text, so it runs through the repo's
         # stop-commands wrapper (scripts/ci/stop-commands-run.sh) instead of
-        # printing raw. Exit status is the install's own.
+        # printing raw. The wrapper sits inside the array, so the line that
+        # names npm is the line that names the wrapper (a unit test checks
+        # that for every workflow). Exit status is the install's own.
         run: |
-          install_cmd=(npm install -g okf-kit@0.29.0 --no-audit --no-fund)
-          pin="${install_cmd[3]#*okf-kit@}"
-          bash "$GITHUB_WORKSPACE/scripts/ci/stop-commands-run.sh" "${install_cmd[@]}"
+          install_cmd=(bash "$GITHUB_WORKSPACE/scripts/ci/stop-commands-run.sh" npm install -g okf-kit@0.29.0 --no-audit --no-fund)
+          pin="${install_cmd[5]#*okf-kit@}"
+          "${install_cmd[@]}"
           echo "OKF_KIT_PIN=${pin}" >> "${GITHUB_ENV}"
 
       - name: Assert CLI version equals the pin
