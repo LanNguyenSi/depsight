@@ -3,6 +3,7 @@
 import { useState, useMemo } from 'react';
 import { useLocale } from '@/lib/i18n';
 import { Pagination, usePagination } from '@/components/Pagination';
+import { LocalDate, formatDate } from '@/components/LocalDate';
 import type { Translations } from '@/lib/i18n';
 import { failingScanners, type ScannerKey, type ScannerStatuses } from '@/lib/scan/freshness';
 
@@ -58,7 +59,7 @@ const SCANNER_LABEL_KEYS = {
 function scanFailureLines(statuses: ScannerStatuses, t: Translations): string[] {
   return failingScanners(statuses).map((key) => {
     const { lastSuccessAt, error } = statuses[key];
-    const last = lastSuccessAt ? new Date(lastSuccessAt).toLocaleDateString('de-DE') : '\u2013';
+    const last = formatDate(lastSuccessAt, 'date');
     return `${t[SCANNER_LABEL_KEYS[key]]}: ${error} (${t['scanner.lastSuccess']} ${last})`;
   });
 }
@@ -201,9 +202,7 @@ export function RepoComparisonTable({ repos, onSelectRepo }: RepoComparisonTable
                   )}
                 </td>
                 <td className="px-3 py-2.5 text-xs text-gray-400 tabular-nums">
-                  {repo.lastScannedAt
-                    ? new Date(repo.lastScannedAt).toLocaleDateString('de-DE')
-                    : '\u2013'}
+                  <LocalDate value={repo.lastScannedAt} kind="date" />
                   {repo.scannerStatus && failingScanners(repo.scannerStatus).length > 0 && (
                     <>
                       <button

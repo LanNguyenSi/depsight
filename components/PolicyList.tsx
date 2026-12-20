@@ -5,6 +5,7 @@ import semverValid from 'semver/functions/valid';
 import { useLocale, interpolate } from '@/lib/i18n';
 import type { Translations } from '@/lib/i18n';
 import { ConfirmModal } from '@/components/ConfirmModal';
+import { LocalDate } from '@/components/LocalDate';
 
 type PolicyType = 'LICENSE_DENY' | 'LICENSE_ALLOW_ONLY' | 'CVE_MIN_SEVERITY' | 'DEPENDENCY_MAX_AGE' | 'DEPENDENCY_MIN_VERSION';
 type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
@@ -417,7 +418,7 @@ function PolicyRow({ policy, onToggle, onDelete, t }: PolicyRowProps) {
             </span>
           </div>
           <p className="text-xs text-gray-400 mt-0.5">
-            {new Date(policy.createdAt).toLocaleDateString('de-DE')}
+            <LocalDate value={policy.createdAt} kind="date" />
           </p>
         </div>
       </div>

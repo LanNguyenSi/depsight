@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useLocale, interpolate } from '@/lib/i18n';
 import { AppShell } from '@/components/AppShell';
 import { ConfirmModal } from '@/components/ConfirmModal';
+import { LocalDate } from '@/components/LocalDate';
 import { PRScanButton } from '@/components/PRScanButton';
 import { SeverityBreakdown } from '@/components/SeverityBreakdown';
 import { AdvisoryList } from '@/components/AdvisoryList';
@@ -988,7 +989,7 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
                     {selectedRepo.lastScannedAt && (
                       <p className="text-xs text-gray-400 mt-0.5">
                         {t['dashboard.lastScanned']}{' '}
-                        {new Date(selectedRepo.lastScannedAt).toLocaleString('de-DE')}
+                        <LocalDate value={selectedRepo.lastScannedAt} kind="dateTime" />
                       </p>
                     )}
                     {selectedRepo.scannerStatus &&
@@ -999,7 +1000,7 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
                             {t['scanner.failing']} {t[`scanner.${key}` as const]}
                             {' ('}
                             {t['scanner.lastSuccess']}{' '}
-                            {lastSuccessAt ? new Date(lastSuccessAt).toLocaleString('de-DE') : '\u2013'}
+                            <LocalDate value={lastSuccessAt} kind="dateTime" />
                             {')'}
                           </p>
                         );
