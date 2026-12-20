@@ -1,11 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { useLocale } from '@/lib/i18n';
 import { ConfirmModal } from '@/components/ConfirmModal';
 import { SecretRowActions } from '@/components/settings/SecretRowActions';
 import { showRotateHint } from '@/lib/pr/webhook-secret-notice';
 import { ForkScanSelect } from '@/components/settings/ForkScanSelect';
+
+const noopSubscribe = () => () => undefined;
+const clientOrigin = () => window.location.origin;
+const serverOrigin = () => '';
 
 interface RepoRow {
   id: string;
@@ -127,8 +131,10 @@ export function PrWebhookSecrets() {
     }
   }
 
-  const payloadUrl =
-    typeof window === 'undefined' ? '/api/webhooks/github' : `${window.location.origin}/api/webhooks/github`;
+  // The server snapshot is also what React uses while hydrating, so the first
+  // browser render matches the server's markup; the origin follows right after.
+  const origin = useSyncExternalStore(noopSubscribe, clientOrigin, serverOrigin);
+  const payloadUrl = `${origin}/api/webhooks/github`;
 
   return (
     <section className="space-y-4">
