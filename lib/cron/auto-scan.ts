@@ -178,19 +178,34 @@ async function runAutoScan() {
   }
 }
 
+// The gate waits this long for its one query; a later answer is ignored.
+const STARTUP_GATE_TIMEOUT_MS = 5_000;
+
 /**
  * Decide whether the run scheduled at startup is due. A run is due when the
- * newest `max(lastScanAttemptAt, lastScannedAt)` over all repos is older than
- * the interval, or when there is none (a fresh install). Any failure to read
- * it counts as due, so a broken query never silences the cron. Returns the
- * age of the last run in whole minutes when it is not due.
+ * newest of `Repo.updatedAt` (every cycle upserts each repository it could
+ * list, so this moves on a cycle that scanned nothing), `lastScanAttemptAt`
+ * and `lastScannedAt` over all repos is older than the interval, or when there
+ * is none (a fresh install). A failed or late (over 5 s) read counts as due,
+ * so a broken query never silences the cron. Returns the age of the last run
+ * in whole minutes when it is not due.
  */
 async function minutesSinceLastRunIfRecent(): Promise<number | null> {
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { _max } = await prisma.repo.aggregate({
-      _max: { lastScanAttemptAt: true, lastScannedAt: true },
+    const query = prisma.repo.aggregate({
+      _max: { updatedAt: true, lastScanAttemptAt: true, lastScannedAt: true },
     });
-    const times = [_max.lastScanAttemptAt, _max.lastScannedAt]
+    // Promise.race keeps a handler on the query, so a rejection after the
+    // time limit is not unhandled.
+    const timeout = new Promise<never>((_, reject) => {
+      timeoutTimer = setTimeout(
+        () => reject(new Error(`no answer within ${STARTUP_GATE_TIMEOUT_MS / 1000} s`)),
+        STARTUP_GATE_TIMEOUT_MS,
+      );
+    });
+    const { _max } = await Promise.race([query, timeout]);
+    const times = [_max.updatedAt, _max.lastScanAttemptAt, _max.lastScannedAt]
       .filter((t): t is Date => t instanceof Date)
       .map((t) => t.getTime());
     if (times.length === 0) return null;
@@ -199,6 +214,8 @@ async function minutesSinceLastRunIfRecent(): Promise<number | null> {
   } catch (e) {
     console.warn('[auto-scan] Could not read the last run time, running at startup:', (e as Error).message);
     return null;
+  } finally {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
   }
 }
 
