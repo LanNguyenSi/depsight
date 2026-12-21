@@ -1,7 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { RateLimitError, type DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, failResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** `degradedReason` quotes what a scanned source answered; the `error` text of
+ *  a failed dependency-age scan carries the server's response body (the
+ *  notice names `error` itself for every failure). */
+const THIRD_PARTY_FIELDS: ThirdPartyFields = ["degradedReason"];
 
 type CveScanData = {
   scanId?: string;
@@ -36,7 +41,7 @@ function cveMessage(status: string, degradedReason: string | null): string {
   return status === "running"
     ? "A scan is already in progress for this repository. Call depsight_get_cves with this repoId once it completes to read updated CVE results."
     : degradedReason !== null
-      ? "Scan completed but degraded: a source could not be read, so the result may be incomplete (see degradedReason). Call depsight_get_cves with this repoId to read the partial CVE results."
+      ? "Scan completed but degraded, so the result may be incomplete (see degradedReason for the cause). Call depsight_get_cves with this repoId to read the partial CVE results."
       : "Scan completed. Call depsight_get_cves with this repoId to read updated CVE results.";
 }
 
@@ -73,7 +78,7 @@ export function registerRescanTools(
             depsScanId: depsData?.scanId,
             depsSummary: depsData?.summary ?? null,
             message: DEPS_MESSAGE,
-          });
+          }, THIRD_PARTY_FIELDS);
         }
 
         if (t === "all") {
@@ -90,7 +95,7 @@ export function registerRescanTools(
               depsScanId: depsData?.scanId,
               depsSummary: depsData?.summary ?? null,
               message: `${message} ${DEPS_MESSAGE}`,
-            });
+            }, THIRD_PARTY_FIELDS);
           } catch (depsErr) {
             const cause =
               depsErr instanceof Error ? depsErr.message : String(depsErr);
@@ -104,10 +109,7 @@ export function registerRescanTools(
             if (depsErr instanceof RateLimitError) {
               body.retryAfterSeconds = depsErr.retryAfterSeconds;
             }
-            return {
-              content: [{ type: "text", text: JSON.stringify(body, null, 2) }],
-              isError: true,
-            };
+            return failResult(body, THIRD_PARTY_FIELDS);
           }
         }
 
@@ -118,9 +120,9 @@ export function registerRescanTools(
           repoId,
           ...cve,
           message: cveMessage(cve.status, cve.degradedReason),
-        });
+        }, THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, THIRD_PARTY_FIELDS);
       }
     },
   );

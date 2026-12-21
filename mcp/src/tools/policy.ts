@@ -1,7 +1,20 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** Policy names and rule strings are written by depsight users; the affected
+ *  packages are named by package authors. */
+const LIST_THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "policies[].name",
+  "policies[].rule (strings)",
+];
+
+const EVALUATE_THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "violations[].policyName",
+  "violations[].message",
+  "violations[].affectedPackages[]",
+];
 
 export function registerPolicyTools(
   server: McpServer,
@@ -14,9 +27,9 @@ export function registerPolicyTools(
     async () => {
       try {
         const data = await client.listPolicies();
-        return ok(data);
+        return ok(data, LIST_THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, LIST_THIRD_PARTY_FIELDS);
       }
     },
   );
@@ -35,9 +48,9 @@ export function registerPolicyTools(
     async ({ scanId }) => {
       try {
         const data = await client.evaluatePolicy(scanId);
-        return ok(data);
+        return ok(data, EVALUATE_THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, EVALUATE_THIRD_PARTY_FIELDS);
       }
     },
   );

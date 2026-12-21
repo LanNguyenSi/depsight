@@ -23,7 +23,7 @@ sources:
 
 `lib/policy/engine.ts` uses `severityGte` to evaluate a `CVE_MIN_SEVERITY` policy against a scan's advisories (`lib/policy/engine.ts:314-316#".filter((a) => severityGte(a.severity, minSeverity))"`), and its `isSeverity` type guard accepts exactly the keys of `SEVERITY_RANK` (`lib/policy/engine.ts:21-23#"Object.keys(SEVERITY_RANK).includes(val)"`). `lib/alerts/notifier.ts` uses `severityValue` and `SEVERITY_RANK.CRITICAL` inside `notifyForScan`: keep only `HIGH`-and-above advisories for the webhook events (`lib/alerts/notifier.ts:213-215#"(a) => severityValue(a.severity) >= SEVERITY_RANK.HIGH,"`), pick which of two event names to emit, `'cve.critical'` versus `'cve.high'` (`lib/alerts/notifier.ts:217-218#"webhookMax >= SEVERITY_RANK.CRITICAL ? 'cve.critical' :"`), and gate Slack delivery against the user's configured `SlackConfig.minSeverity` (`lib/alerts/notifier.ts:265-278#"await deliverSlack(userId, slack.webhookUrl,"`).
 
-The MCP server carries a separate ranking (`severityRank` in `mcp/src/tools/cves.ts:9-12#"return idx === -1 ? 99 : idx;"`, used by `depsight_get_cves`'s `minSeverity` filter); it is its own package, takes no part in policy evaluation or notification and is not covered further here.
+The MCP server carries a separate ranking (`severityRank` in `mcp/src/tools/cves.ts:24-27#"return idx === -1 ? 99 : idx;"`, used by `depsight_get_cves`'s `minSeverity` filter); it is its own package, takes no part in policy evaluation or notification and is not covered further here.
 
 ## The scanner passes every severity on; each channel filters for itself
 
