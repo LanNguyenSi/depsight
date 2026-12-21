@@ -148,6 +148,7 @@ export function DependencyTable({ dependencies, summary }: DependencyTableProps)
               <button
                 key={s}
                 onClick={() => toggleStatus(s)}
+                aria-pressed={active}
                 className={`inline-flex items-center min-h-6 px-2 rounded border text-[10px] font-medium transition-colors ${active ? cls : 'text-gray-400 bg-gray-900 border-gray-700'}`}
               >
                 {statusLabel(s, t)}
@@ -159,6 +160,7 @@ export function DependencyTable({ dependencies, summary }: DependencyTableProps)
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t['filter.search']}
+            aria-label={t['filter.searchLabel']}
             className="ml-auto min-w-0 w-48 bg-gray-900 border border-gray-800 rounded-lg px-3 py-1 text-xs text-gray-300 placeholder-gray-400 focus:outline-none focus:border-gray-600 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors"
           />
         </div>

@@ -124,6 +124,7 @@ const de = {
   // Dashboard
   'dashboard.repos': 'Repositories',
   'dashboard.search': 'Suchen...',
+  'dashboard.searchLabel': 'Repositories suchen',
   'dashboard.sort.label': 'Sortierung',
   'dashboard.sort.name': 'Name',
   'dashboard.sort.risk': 'Risiko',
@@ -148,6 +149,7 @@ const de = {
   'dashboard.lastScanned': 'Zuletzt gescannt:',
   'scanner.failing': 'Scan schlägt fehl:',
   'scanner.lastSuccess': 'zuletzt erfolgreich',
+  'scanner.reason': 'Grund:',
   'scanner.cve': 'CVE',
   'scanner.license': 'Lizenz',
   'scanner.deps': 'Abhängigkeiten',
@@ -220,6 +222,7 @@ const de = {
 
   // Filter / Search (shared across AdvisoryList, DependencyTable, LicenseList)
   'filter.search': 'Pakete suchen…',
+  'filter.searchLabel': 'Pakete durchsuchen',
   'filter.noMatches': 'Keine Treffer',
   'filter.showAll': 'Alle anzeigen',
   'filter.showLess': 'Weniger anzeigen',
@@ -536,6 +539,7 @@ const en = {
   // Dashboard
   'dashboard.repos': 'Repositories',
   'dashboard.search': 'Search...',
+  'dashboard.searchLabel': 'Search repositories',
   'dashboard.sort.label': 'Sort by',
   'dashboard.sort.name': 'Name',
   'dashboard.sort.risk': 'Risk',
@@ -560,6 +564,7 @@ const en = {
   'dashboard.lastScanned': 'Last scanned:',
   'scanner.failing': 'Scan failing:',
   'scanner.lastSuccess': 'last success',
+  'scanner.reason': 'Reason:',
   'scanner.cve': 'CVE',
   'scanner.license': 'License',
   'scanner.deps': 'Dependencies',
@@ -632,6 +637,7 @@ const en = {
 
   // Filter / Search (shared across AdvisoryList, DependencyTable, LicenseList)
   'filter.search': 'Search packages…',
+  'filter.searchLabel': 'Search packages',
   'filter.noMatches': 'No matches',
   'filter.showAll': 'Show all',
   'filter.showLess': 'Show less',

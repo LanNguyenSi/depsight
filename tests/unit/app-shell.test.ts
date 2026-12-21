@@ -1,5 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('next/navigation', () => ({
@@ -38,5 +40,29 @@ describe('AppShell user menu trigger', () => {
   it('is a menu button the keyboard handlers can find', () => {
     const html = render();
     expect(html).toMatch(/<button[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"/);
+  });
+});
+
+describe('AppShell desktop navigation', () => {
+  it('marks only the link of the current page with aria-current="page"', () => {
+    const nav = render().match(/<nav\b[^>]*>[\s\S]*?<\/nav>/)![0];
+    const links = [...nav.matchAll(/<a\b[^>]*>/g)].map((m) => m[0]);
+    expect(links.length).toBeGreaterThan(1);
+    const current = links.filter((l) => l.includes('aria-current'));
+    expect(current).toHaveLength(1);
+    expect(current[0]).toContain('href="/overview"');
+    expect(current[0]).toContain('aria-current="page"');
+  });
+});
+
+describe('AppShell mobile menu', () => {
+  // The menu renders only after a click, which the node test environment cannot
+  // make, so the link list is read at source level; the browser check reads the
+  // opened menu.
+  it('marks the link of the current page in the mobile list the same way as in the desktop list', () => {
+    const src = readFileSync(resolve(__dirname, '../../components/AppShell.tsx'), 'utf8');
+    const mobile = src.slice(src.indexOf('id="mobile-nav"'));
+    const list = mobile.slice(0, mobile.indexOf('href="/settings"'));
+    expect(list).toContain("aria-current={active ? 'page' : undefined}");
   });
 });

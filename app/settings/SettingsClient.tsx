@@ -337,6 +337,7 @@ export function SettingsClient() {
                 key={loc}
                 type="button"
                 onClick={() => setLocale(loc)}
+                aria-pressed={locale === loc}
                 className={`px-3 py-1.5 rounded-md text-sm font-medium border transition-colors ${
                   locale === loc
                     ? 'bg-blue-600 border-blue-600 text-white'

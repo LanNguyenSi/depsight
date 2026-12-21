@@ -882,6 +882,7 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t['dashboard.search']}
+            aria-label={t['dashboard.searchLabel']}
             className="w-full bg-gray-900 border border-gray-800 rounded-md px-3 py-1.5 text-sm text-gray-300 placeholder-gray-400 focus:outline-none focus:border-gray-700 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors mb-2"
           />
 
@@ -922,6 +923,7 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
               <button
                 key={repo.id}
                 onClick={() => void handleSelectRepo(repo)}
+                aria-current={selectedRepo?.id === repo.id ? 'true' : undefined}
                 className={`w-full text-left px-3 py-2.5 rounded-lg text-sm transition-colors ${
                   selectedRepo?.id === repo.id
                     ? 'bg-gray-800 text-white'
@@ -996,12 +998,18 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
                       failingScanners(selectedRepo.scannerStatus).map((key) => {
                         const { lastSuccessAt, error } = selectedRepo.scannerStatus![key];
                         return (
-                          <p key={key} className="text-xs text-red-400 mt-0.5" title={error ?? undefined}>
+                          <p key={key} className="text-xs text-red-400 mt-0.5 break-words">
                             {t['scanner.failing']} {t[`scanner.${key}` as const]}
                             {' ('}
                             {t['scanner.lastSuccess']}{' '}
                             <LocalDate value={lastSuccessAt} kind="dateTime" />
                             {')'}
+                            {error && (
+                              <>
+                                {' '}
+                                {t['scanner.reason']} {error}
+                              </>
+                            )}
                           </p>
                         );
                       })}

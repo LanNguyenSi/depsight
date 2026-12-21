@@ -146,6 +146,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
             <button
               key={s}
               onClick={() => toggleSeverity(s)}
+              aria-pressed={active}
               className={`inline-flex items-center min-h-6 px-2 rounded border text-[10px] font-medium transition-colors ${active ? SEVERITY_CHIP_STYLES[s] : INACTIVE_CHIP_STYLE}`}
             >
               {severityLabel(s)}
@@ -166,6 +167,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={t['filter.search']}
+          aria-label={t['filter.searchLabel']}
           className="ml-auto min-w-0 w-48 bg-gray-900 border border-gray-800 rounded-lg px-3 py-1 text-xs text-gray-300 placeholder-gray-400 focus:outline-none focus:border-gray-600 focus-visible:ring-2 focus-visible:ring-blue-500 transition-colors"
         />
       </div>
@@ -204,13 +206,6 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
                     <span className="text-xs text-gray-400">{advisory.ecosystem}</span>
                     {state && (
                       <span
-                        title={[
-                          state.setBy ? interpolate(t['advisory.state.by'], { user: state.setBy }) : '',
-                          state.setAt.slice(0, 10),
-                          state.note ?? '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
                         className="inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium text-blue-300 bg-blue-950/40 border-blue-900/50"
                       >
                         {state.status === 'IGNORED'
@@ -280,6 +275,22 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
                   )}
                 </div>
               </div>
+              {state && (
+                <p className="mt-2 text-xs text-gray-400 break-words">
+                  {[
+                    state.setBy ? interpolate(t['advisory.state.by'], { user: state.setBy }) : '',
+                    state.setAt.slice(0, 10),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  {state.note && (
+                    <>
+                      {' · '}
+                      <span className="text-gray-300">{state.note}</span>
+                    </>
+                  )}
+                </p>
+              )}
             </div>
             );
           })}

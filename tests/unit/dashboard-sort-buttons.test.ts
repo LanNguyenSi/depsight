@@ -24,3 +24,23 @@ describe('dashboard sort buttons', () => {
     expect(getTranslations('en')['dashboard.sort.label']).toBe('Sort by');
   });
 });
+
+describe('dashboard sidebar and scanner state', () => {
+  it('marks only the selected repository with aria-current', () => {
+    expect(src).toContain("aria-current={selectedRepo?.id === repo.id ? 'true' : undefined}");
+  });
+
+  it('names the repository search apart from its placeholder, in both locales', () => {
+    expect(src).toContain("aria-label={t['dashboard.searchLabel']}");
+    expect(getTranslations('de')['dashboard.searchLabel']).toBe('Repositories suchen');
+    expect(getTranslations('en')['dashboard.searchLabel']).toBe('Search repositories');
+  });
+
+  it('writes the scanner error as text in the failing line, not as a title', () => {
+    const line = src.slice(src.indexOf('failingScanners(selectedRepo.scannerStatus)'));
+    const block = line.slice(0, line.indexOf('</p>'));
+    expect(block).not.toContain('title=');
+    expect(block).toContain("{t['scanner.reason']} {error}");
+    expect(block).toContain('break-words');
+  });
+});
