@@ -62,10 +62,11 @@ vi.mock('@/lib/ci/sync', () => ({ syncAllUserRepos: syncAllUserReposMock }));
 
 const USER = { id: 'user-1', githubLogin: 'acme', githubToken: 'tok-abc' };
 
-// Shape of prisma.repo.aggregate({ _max: { lastScanAttemptAt, lastScannedAt } }).
-function maxOf({ attempt, scanned }: { attempt?: string; scanned?: string }) {
+// Shape of prisma.repo.aggregate({ _max: { updatedAt, lastScanAttemptAt, lastScannedAt } }).
+function maxOf({ attempt, scanned, updated }: { attempt?: string; scanned?: string; updated?: string }) {
   return {
     _max: {
+      updatedAt: updated ? new Date(updated) : null,
       lastScanAttemptAt: attempt ? new Date(attempt) : null,
       lastScannedAt: scanned ? new Date(scanned) : null,
     },
@@ -102,7 +103,7 @@ beforeEach(() => {
   repoUpdate.mockResolvedValue({});
   repoUpdateMany.mockResolvedValue({ count: 1 });
   // Default: the last run is long ago, so the startup run is due.
-  repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-06-01T00:00:00Z', scanned: '2026-06-01T00:00:00Z' }));
+  repoAggregate.mockResolvedValue(maxOf({ attempt: '2026-06-01T00:00:00Z', scanned: '2026-06-01T00:00:00Z', updated: '2026-06-01T00:00:00Z' }));
 
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-07-01T12:00:00Z'));
@@ -454,11 +455,11 @@ describe('auto-scan: startup run gate', () => {
     expect(getUserReposMock).toHaveBeenCalledTimes(1);
   }
 
-  it('asks for the newest of both timestamps over all repos in one query', async () => {
+  it('asks for the newest sync and both scan timestamps over all repos in one query', async () => {
     await startAndAdvance();
 
     expect(repoAggregate).toHaveBeenCalledTimes(1);
-    expect(repoAggregate).toHaveBeenCalledWith({ _max: { lastScanAttemptAt: true, lastScannedAt: true } });
+    expect(repoAggregate).toHaveBeenCalledWith({ _max: { updatedAt: true, lastScanAttemptAt: true, lastScannedAt: true } });
   });
 
   it('skips the startup run, with a log line, when the last run is inside the interval', async () => {
@@ -565,6 +566,78 @@ describe('auto-scan: startup run gate', () => {
       '[auto-scan] Could not read the last run time, running at startup:',
       'database unreachable',
     );
+  });
+
+  it('only the repo sync recent (a cycle that scanned nothing): skips', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ updated: RECENT, attempt: OLD, scanned: OLD }));
+
+    await startAndAdvance();
+
+    expectSkipped();
+    expect(logSpy).toHaveBeenCalledWith('[auto-scan] Startup sync skipped, last run 30 min ago');
+  });
+
+  it('only the repo sync set and old, scans old: runs', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ updated: OLD, attempt: OLD, scanned: OLD }));
+
+    await startAndAdvance();
+
+    expectRan();
+  });
+
+  it('a repo sync exactly one interval old is due; one millisecond younger is not', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ updated: '2026-07-01T11:00:10.000Z' }));
+    await startAndAdvance();
+    expectRan();
+
+    restartClock();
+    repoAggregate.mockResolvedValue(maxOf({ updated: '2026-07-01T11:00:10.001Z' }));
+    await startAndAdvance();
+    expectSkipped();
+  });
+
+  it('runs at startup when the query does not answer within 5 s, warns, and a late answer starts nothing more', async () => {
+    let resolveLate: (v: ReturnType<typeof maxOf>) => void = () => undefined;
+    repoAggregate.mockReturnValue(new Promise((r) => { resolveLate = r; }));
+
+    const { startAutoScan } = await loadFreshModule();
+    startAutoScan();
+    await vi.advanceTimersByTimeAsync(10_000 + 4_999);
+    expect(userFindMany).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expectRan();
+    expect(console.warn).toHaveBeenCalledWith(
+      '[auto-scan] Could not read the last run time, running at startup:',
+      'no answer within 5 s',
+    );
+    resolveLate(maxOf({ updated: RECENT }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(userFindMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('a query that fails after the time limit raises no unhandled rejection and leaves no timer', async () => {
+    let rejectLate: (e: Error) => void = () => undefined;
+    repoAggregate.mockReturnValue(new Promise((_, rej) => { rejectLate = rej; }));
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      await startAndAdvance();
+      await vi.advanceTimersByTimeAsync(5_000);
+      rejectLate(new Error('late failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('an answer inside the limit leaves no gate timer behind', async () => {
+    repoAggregate.mockResolvedValue(maxOf({ updated: RECENT }));
+    await startAndAdvance();
+    // Only the interval timer is left; the 5 s gate timer was cleared.
+    expect(vi.getTimerCount()).toBe(1);
   });
 
   it('the interval tick after a skipped startup run still runs', async () => {
