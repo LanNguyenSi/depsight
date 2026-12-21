@@ -1,7 +1,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** Package names and versions come from the manifests of the repository. */
+const THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "dependencies[].name",
+  "dependencies[].installedVersion",
+  "dependencies[].latestVersion",
+];
 
 export function registerDepsTools(
   server: McpServer,
@@ -19,9 +26,9 @@ export function registerDepsTools(
     async ({ repoId }) => {
       try {
         const data = await client.getDeps(repoId);
-        return ok(data);
+        return ok(data, THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, THIRD_PARTY_FIELDS);
       }
     },
   );

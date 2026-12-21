@@ -348,6 +348,9 @@ describe("depsight_rescan tool wrapper", () => {
       expect(out.degradedReason).toBe("OSV: HTTP 500: down");
       expect(out.status).toBe("completed");
       expect(String(out.message)).toContain("degraded");
+      // An entry or text limit can be the cause, so the message must not say
+      // that a source could not be read; degradedReason names the cause.
+      expect(String(out.message)).not.toMatch(/could not be read/);
     });
 
     it("reports degradedReason null and the unchanged message for a healthy or older backend answer", async () => {

@@ -1,7 +1,25 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** Text in the result that outsiders write: workflow, job and branch names come
+ *  from workflow files and repositories, repository names from the repository
+ *  owners, commit ids from the runs GitHub reports. */
+const THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "data[].name",
+  "data[].workflowName",
+  "data[].jobName",
+  "data[].repoFullName",
+  "data[].jobs[].jobName",
+  "data[].jobs[].name",
+  "data[].shaRetryExamples[]",
+  "data[].byBranch (keys)",
+  "summaries[].repoFullName",
+  "summaries[].owner",
+  "summaries[].name",
+  "summaries[].topBottleneck",
+];
 
 export const ciPeriodSchema = z.literal([1, 7, 30]).optional();
 
@@ -33,7 +51,7 @@ export function registerCiTools(
 
         if (!repoId) {
           const data = await client.getCiAnalyticsCrossRepo(resolvedPeriod);
-          return ok(data);
+          return ok(data, THIRD_PARTY_FIELDS);
         }
 
         const data = await client.getCiAnalytics(
@@ -41,9 +59,9 @@ export function registerCiTools(
           type ?? "fail-rate",
           resolvedPeriod,
         );
-        return ok(data);
+        return ok(data, THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, THIRD_PARTY_FIELDS);
       }
     },
   );

@@ -1,7 +1,25 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** Component names, versions, license ids and vulnerability descriptions come
+ *  from manifests, registries and advisories written by outsiders; the
+ *  repository name and its default branch (metadata.component) from the
+ *  repository owner. */
+const THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "metadata.component.name",
+  "metadata.component.version",
+  "components[].name",
+  "components[].version",
+  "components[].purl",
+  "components[].licenses[].license.id",
+  "components[].properties[].value",
+  "vulnerabilities[].id",
+  "vulnerabilities[].source.url",
+  "vulnerabilities[].description",
+  "vulnerabilities[].properties[].value",
+];
 
 export function registerSbomTools(
   server: McpServer,
@@ -21,9 +39,9 @@ export function registerSbomTools(
     async ({ repoId }) => {
       try {
         const data = await client.getSbom(repoId);
-        return ok(data);
+        return ok(data, THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, THIRD_PARTY_FIELDS);
       }
     },
   );

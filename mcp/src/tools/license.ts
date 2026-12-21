@@ -1,7 +1,16 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** License texts are declared by package authors and also serve as the keys of
+ *  `summary`; package names and versions come from the manifests. */
+const THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "licenses[].license",
+  "licenses[].packageName",
+  "licenses[].version",
+  "summary (keys)",
+];
 
 export function registerLicenseTools(
   server: McpServer,
@@ -19,9 +28,9 @@ export function registerLicenseTools(
     async ({ repoId }) => {
       try {
         const data = await client.getLicense(repoId);
-        return ok(data);
+        return ok(data, THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, THIRD_PARTY_FIELDS);
       }
     },
   );

@@ -1,7 +1,24 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** Advisory texts, advisory ids and package data come from advisory sources
+ *  and registries; `state.note` and `state.setBy` are written by depsight
+ *  users; `degradedReason` quotes what a source answered. */
+const THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "scan.advisories[].ghsaId",
+  "scan.advisories[].cveId",
+  "scan.advisories[].summary",
+  "scan.advisories[].packageName",
+  "scan.advisories[].ecosystem",
+  "scan.advisories[].vulnerableRange",
+  "scan.advisories[].fixedVersion",
+  "scan.advisories[].url",
+  "scan.advisories[].state.note",
+  "scan.advisories[].state.setBy",
+  "scan.degradedReason",
+];
 
 const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const;
 type Severity = (typeof SEVERITIES)[number];
@@ -47,7 +64,7 @@ export function registerCveTools(
             scan: null,
             advisories: [],
             message: "No completed CVE scan found for this repo yet.",
-          });
+          }, THIRD_PARTY_FIELDS);
         }
 
         const minRank =
@@ -58,6 +75,7 @@ export function registerCveTools(
             new Error(
               `publishedAfter is not a valid ISO 8601 date: "${publishedAfter}"`,
             ),
+            THIRD_PARTY_FIELDS,
           );
         }
 
@@ -84,9 +102,9 @@ export function registerCveTools(
           success: true,
           scan: { ...data.scan, advisories },
           filterApplied: { minSeverity, publishedAfter },
-        });
+        }, THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, THIRD_PARTY_FIELDS);
       }
     },
   );

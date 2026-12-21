@@ -1,6 +1,39 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DepsightClient } from "../client.js";
-import { errResult, ok } from "./shared.js";
+import { errResult, ok, type ThirdPartyFields } from "./shared.js";
+
+/** Repository descriptions, names and addresses are written by the repository
+ *  owners or reported by GitHub. */
+const LIST_THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "repos[].description",
+  "repos[].name",
+  "repos[].fullName",
+  "repos[].language",
+  "repos[].defaultBranch",
+  "repos[].url",
+  "repos[].owner.login",
+  "repos[].owner.avatarUrl",
+];
+
+/** Repository names come from the owners; the per-scanner `error` texts quote
+ *  what the scanned sources answered. */
+const OVERVIEW_THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "repos[].fullName",
+  "repos[].owner",
+  "repos[].name",
+  "repos[].language",
+  "repos[].scannerStatus.*.error",
+  "topRiskyRepos[].fullName",
+  "topRiskyRepos[].owner",
+  "topRiskyRepos[].name",
+  "topRiskyRepos[].language",
+  "topRiskyRepos[].scannerStatus.*.error",
+  "mostOutdated[].fullName",
+  "mostOutdated[].owner",
+  "mostOutdated[].name",
+  "mostOutdated[].language",
+  "mostOutdated[].scannerStatus.*.error",
+];
 
 interface TrackedRepoIdEntryLike {
   repoId?: unknown;
@@ -129,9 +162,9 @@ export function registerRepoTools(
           client.listRepos(),
           fetchTrackedIdsWithTimeout(client, TRACKED_IDS_TIMEOUT_MS),
         ]);
-        return ok(withDepsightRepoIds(data, trackedIds));
+        return ok(withDepsightRepoIds(data, trackedIds), LIST_THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, LIST_THIRD_PARTY_FIELDS);
       }
     },
   );
@@ -143,9 +176,9 @@ export function registerRepoTools(
     async () => {
       try {
         const data = await client.getOverview();
-        return ok(data);
+        return ok(data, OVERVIEW_THIRD_PARTY_FIELDS);
       } catch (e) {
-        return errResult(e);
+        return errResult(e, OVERVIEW_THIRD_PARTY_FIELDS);
       }
     },
   );
