@@ -1,5 +1,7 @@
 // One harness for the three list components that no other test renders:
 // the pagination, the dependency table and the license list.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -49,5 +51,14 @@ describe('Dependency table and license list', () => {
     const chips = tags(html, 'button').filter((b) => b.includes('text-[10px]'));
     expect(chips).toHaveLength(5);
     for (const chip of chips) expect(chip).toContain('aria-pressed="true"');
+  });
+});
+
+// Every chip starts active and nothing but a click makes one inactive, which this
+// harness cannot do, so the binding to the state is read from the source.
+describe('Filter chips', () => {
+  it.each(['AdvisoryList', 'DependencyTable'])('takes aria-pressed from the filter state in %s', (component) => {
+    const src = readFileSync(resolve(__dirname, `../../components/${component}.tsx`), 'utf8');
+    expect(src).toContain('aria-pressed={active}');
   });
 });

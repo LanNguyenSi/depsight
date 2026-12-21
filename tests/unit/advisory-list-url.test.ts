@@ -105,5 +105,7 @@ describe('AdvisoryList state and names', () => {
     expect(triagedHtml).not.toContain('title=');
     expect(triagedHtml).toContain('by alice · 2026-11-02 · <span class="text-gray-300">' + 'x'.repeat(500) + '</span>');
     expect(triagedHtml).toMatch(/by bob · 2026-11-03<\/p>/);
+    // The long note has no spaces: without break-words it widens the page at 390 px.
+    expect(triagedHtml).toMatch(/<p class="[^"]*\bbreak-words\b[^"]*">by alice/);
   });
 });
