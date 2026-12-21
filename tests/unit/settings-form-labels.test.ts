@@ -92,3 +92,13 @@ describe('SettingsClient accessible names', () => {
     expect(cls).toContain('sm:flex-row');
   });
 });
+
+describe('SettingsClient language buttons', () => {
+  it('expose the chosen language as pressed and the other as not pressed', () => {
+    const html = render();
+    const tags = [...html.matchAll(/<button\b[^>]*>(Deutsch|English)<\/button>/g)];
+    expect(tags.map((m) => m[1])).toEqual(['Deutsch', 'English']);
+    expect(tags[0][0]).toContain('aria-pressed="true"');
+    expect(tags[1][0]).toContain('aria-pressed="false"');
+  });
+});

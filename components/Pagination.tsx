@@ -36,6 +36,7 @@ export function Pagination({ page, pageSize, total, onPageChange, compact }: Pag
           <button
             key={p}
             onClick={() => onPageChange(p)}
+            aria-current={p === page ? 'page' : undefined}
             className={`w-7 h-7 rounded tabular-nums transition-colors ${
               p === page
                 ? 'bg-gray-800 text-white'

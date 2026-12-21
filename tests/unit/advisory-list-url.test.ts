@@ -62,3 +62,48 @@ describe('AdvisoryList url guard', () => {
     expect(anchors[0]).not.toContain('HTTPS://Example.Test/Adv');
   });
 });
+
+const triaged = [
+  {
+    ...base,
+    id: 'a-note',
+    ghsaId: 'GHSA-note-0000-0000',
+    url: null,
+    state: { status: 'ACKNOWLEDGED' as const, setBy: 'alice', setAt: '2026-11-02T10:00:00.000Z', note: 'x'.repeat(500) },
+  },
+  {
+    ...base,
+    id: 'a-nonote',
+    ghsaId: 'GHSA-none-0000-0000',
+    url: null,
+    state: { status: 'IGNORED' as const, setBy: 'bob', setAt: '2026-11-03T10:00:00.000Z', note: null },
+  },
+];
+
+const triagedHtml = renderToStaticMarkup(
+  createElement(LocaleProvider, { initialLocale: 'en' }, createElement(AdvisoryList, { advisories: triaged, repoId: 'r1' })),
+);
+
+describe('AdvisoryList state and names', () => {
+  it('exposes each filter chip as a pressed state: the four severities on, hide-ignored off', () => {
+    const chips = Object.fromEntries(
+      [...triagedHtml.matchAll(/<button\b([^>]*)>(Critical|High|Medium|Low|Hide ignored)<\/button>/g)].map((m) => [
+        m[2],
+        m[1].match(/aria-pressed="(true|false)"/)?.[1],
+      ]),
+    );
+    expect(chips).toEqual({ Critical: 'true', High: 'true', Medium: 'true', Low: 'true', 'Hide ignored': 'false' });
+  });
+
+  it('names the search field apart from its placeholder', () => {
+    const input = triagedHtml.match(/<input\b[^>]*>/)![0];
+    expect(input).toContain('placeholder="Search packages…"');
+    expect(input).toContain('aria-label="Search packages"');
+  });
+
+  it('shows user, date and note of a triaged finding as text, not as a title', () => {
+    expect(triagedHtml).not.toContain('title=');
+    expect(triagedHtml).toContain('by alice · 2026-11-02 · <span class="text-gray-300">' + 'x'.repeat(500) + '</span>');
+    expect(triagedHtml).toMatch(/by bob · 2026-11-03<\/p>/);
+  });
+});
