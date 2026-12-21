@@ -3,10 +3,12 @@ import { z } from "zod";
 import type { DepsightClient } from "../client.js";
 import { errResult, ok, type ThirdPartyFields } from "./shared.js";
 
-/** Advisory texts and package data come from advisory sources and registries;
- *  `state.note` and `state.setBy` are written by depsight users;
- *  `degradedReason` quotes what a source answered. */
+/** Advisory texts, advisory ids and package data come from advisory sources
+ *  and registries; `state.note` and `state.setBy` are written by depsight
+ *  users; `degradedReason` quotes what a source answered. */
 const THIRD_PARTY_FIELDS: ThirdPartyFields = [
+  "scan.advisories[].ghsaId",
+  "scan.advisories[].cveId",
   "scan.advisories[].summary",
   "scan.advisories[].packageName",
   "scan.advisories[].ecosystem",

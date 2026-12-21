@@ -2,14 +2,17 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DepsightClient } from "../client.js";
 import { errResult, ok, type ThirdPartyFields } from "./shared.js";
 
-/** Repository descriptions and names are written by the repository owners. */
+/** Repository descriptions, names and addresses are written by the repository
+ *  owners or reported by GitHub. */
 const LIST_THIRD_PARTY_FIELDS: ThirdPartyFields = [
   "repos[].description",
   "repos[].name",
   "repos[].fullName",
   "repos[].language",
   "repos[].defaultBranch",
+  "repos[].url",
   "repos[].owner.login",
+  "repos[].owner.avatarUrl",
 ];
 
 /** Repository names come from the owners; the per-scanner `error` texts quote

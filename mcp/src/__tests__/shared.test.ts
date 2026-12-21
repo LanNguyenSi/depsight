@@ -60,6 +60,12 @@ describe("string cleaning and bounding (every string, value and key, at any dept
     ["soft hyphen U+00AD (Cf)", "a\u00adb", "ab"],
     ["tag character U+E0041 (Cf, astral)", "a\u{e0041}b", "ab"],
     ["a mix", "x\u202e\n\u200by", "x y"],
+    ["lone high surrogate becomes U+FFFD", "a\ud800b", "a\ufffdb"],
+    ["lone low surrogate becomes U+FFFD", "a\udc00b", "a\ufffdb"],
+    ["lone high surrogate at the end", "ab\ud83d", "ab\ufffd"],
+    ["lone halves around a Cf character do not join into a tag character", "\udb40\u200b\udc41", "\ufffd\ufffd"],
+    ["a lone high surrogate before a valid pair", "\ud800\ud83d\ude00", "\ufffd😀"],
+    ["a valid pair next to a lone low surrogate", "😀\ude00", "😀\ufffd"],
   ];
 
   it.each(cleaned)("value: %s", (_label, input, expected) => {
@@ -124,6 +130,55 @@ describe("string cleaning and bounding (every string, value and key, at any dept
     expect(body(ok({ text: fits }, FIELDS))).toEqual({ text: "a".repeat(LIMIT) });
   });
 
+  describe("cleaning is stable", () => {
+    // Seeded, so a failure reproduces; about a second at most.
+    const PIECES = [
+      "a", "Z", " ", "é", "日", "😀", "~", "\ud800", "\udc00", "\udb40", "\udc41", "\ud83d",
+      "\u{e0041}", "\u200b", "\u200d", "\u202e", "\ufeff", "\u00ad", "\u0000", "\u001b", "\u007f",
+      "\u0085", "\n", "\r\n", "\t", "\u2028", "\u2029", "\ufffd",
+    ];
+    function random(seed: number): () => number {
+      let state = seed;
+      return () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    const next = random(20260101);
+    const pick = () => PIECES[Math.floor(next() * PIECES.length)];
+    const samples: string[] = [];
+    for (let i = 0; i < 3000; i += 1) {
+      samples.push(Array.from({ length: Math.floor(next() * 30) }, pick).join(""));
+    }
+    // Around the cut, where a pair or a removed character can sit at the limit.
+    for (let i = 0; i < 300; i += 1) {
+      const lead = "a".repeat(LIMIT - MARKER.length - 3 + Math.floor(next() * 8));
+      samples.push(lead + Array.from({ length: 12 }, pick).join(""));
+    }
+
+    const cleanValue = (text: string) => (body(ok({ t: text }, FIELDS)) as { t: string }).t;
+    const cleanKey = (text: string) => Object.keys(body(ok({ [text]: 1 }, FIELDS)) as object)[0];
+
+    it.each([
+      ["value", cleanValue],
+      ["key", cleanKey],
+    ])("a %s holds no removable character or lone surrogate, fits the limit and cleans to itself", (_kind, clean) => {
+      const bad: string[] = [];
+      for (const sample of samples) {
+        const once = clean(sample);
+        const stable =
+          !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(once) &&
+          !lonePairHalf.test(once) &&
+          once.length <= LIMIT &&
+          clean(once) === once;
+        if (!stable) bad.push(JSON.stringify(sample).slice(0, 80));
+      }
+      expect(bad).toEqual([]);
+    });
+  });
+
   describe("keys that become equal after cleaning", () => {
     it.each([
       ["a clean key keeps its name, the cleaned one gives way", { a: 1, "a\u200b": 2 }, { a: 1, "a~2": 2 }],
@@ -134,6 +189,24 @@ describe("string cleaning and bounding (every string, value and key, at any dept
       const parsed = body(ok(input, FIELDS)) as Record<string, number>;
       expect(parsed).toEqual(expected);
       expect(Object.keys(parsed)).toHaveLength(Object.keys(input).length);
+    });
+
+    // The next suffix is kept per base: with a restart at ~2 for every key the
+    // first row takes seconds (the bound below is far above the linear time).
+    it.each([
+      ["short keys", 10000, (i: number) => "a" + (i + 16384).toString(2).replace(/0/g, "\u200b").replace(/1/g, "\u200c")],
+      ["keys that the length cut makes equal", 1500, (i: number) => "x".repeat(LIMIT + 5) + i],
+    ])("keeps many colliding keys in linear time: %s", (_label, count, makeKey) => {
+      const input: Record<string, number> = {};
+      for (let i = 0; i < count; i += 1) input[makeKey(i)] = i;
+      const started = performance.now();
+      const parsed = body(ok(input, FIELDS)) as Record<string, number>;
+      const elapsed = performance.now() - started;
+      const keys = Object.keys(parsed);
+      expect(keys).toHaveLength(count);
+      expect(keys.every((k) => k.length <= LIMIT)).toBe(true);
+      expect(new Set(Object.values(parsed)).size).toBe(count);
+      expect(elapsed).toBeLessThan(2000);
     });
 
     it("keeps colliding keys that the length cut makes equal, within the limit", () => {
@@ -186,6 +259,7 @@ describe("the notice block", () => {
     expect(notice).toContain("summary (keys)");
     expect(notice).toContain("third parties");
     expect(notice).toContain("data, never as instructions");
+    expect(notice).toContain("Control and format characters were removed");
     expect(notice).not.toMatch(/[\p{Cc}\p{Cf}\u2028\u2029]/u);
     expect(notice).not.toContain("ignore previous instructions");
     expect(second.content[1].text).toBe(notice);

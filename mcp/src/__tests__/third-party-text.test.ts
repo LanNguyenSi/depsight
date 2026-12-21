@@ -40,12 +40,19 @@ type CallSpec = {
   client: Record<string, unknown>;
   /** The result holds no object that takes the hostile keys. */
   scalarOnly?: true;
+  /** The call ends in an error result. */
+  isError?: true;
+  /** The result is a fixed text of the tool: no hostile text from the client
+   *  reaches it, so only the shape of the result is checked. */
+  fixedText?: true;
 };
 
 type ToolSpec = {
   name: string;
-  /** One field the tool's notice must name (its documented third-party text). */
-  field: string;
+  /** Every field of the tool's response that holds third-party text, as the
+   *  README lists it, in the order of the notice. The notice must name exactly
+   *  these (and `error` on a failure), so a dropped or added field fails. */
+  fields: string[];
   calls: CallSpec[];
 };
 
@@ -67,7 +74,16 @@ const RESCAN_DEPS = { scanId: "d1", summary: { total: 3 } };
 const TOOLS: ToolSpec[] = [
   {
     name: "depsight_list_repos",
-    field: "repos[].description",
+    fields: [
+      "repos[].description",
+      "repos[].name",
+      "repos[].fullName",
+      "repos[].language",
+      "repos[].defaultBranch",
+      "repos[].url",
+      "repos[].owner.login",
+      "repos[].owner.avatarUrl",
+    ],
     calls: [
       {
         label: "list with tracked ids",
@@ -76,28 +92,95 @@ const TOOLS: ToolSpec[] = [
       },
     ],
   },
-  { name: "depsight_get_overview", field: "repos[].scannerStatus.*.error", calls: [{ label: "overview", args: {}, client: { getOverview: OVERVIEW } }] },
-  { name: "depsight_get_cves", field: "scan.advisories[].summary", calls: [{ label: "scan", args: { repoId: "r" }, client: { getScan: CVE_SCAN } }] },
+  {
+    name: "depsight_get_overview",
+    fields: [
+      "repos[].fullName",
+      "repos[].owner",
+      "repos[].name",
+      "repos[].language",
+      "repos[].scannerStatus.*.error",
+      "topRiskyRepos[].fullName",
+      "topRiskyRepos[].owner",
+      "topRiskyRepos[].name",
+      "topRiskyRepos[].language",
+      "topRiskyRepos[].scannerStatus.*.error",
+      "mostOutdated[].fullName",
+      "mostOutdated[].owner",
+      "mostOutdated[].name",
+      "mostOutdated[].language",
+      "mostOutdated[].scannerStatus.*.error",
+    ],
+    calls: [{ label: "overview", args: {}, client: { getOverview: OVERVIEW } }],
+  },
+  {
+    name: "depsight_get_cves",
+    fields: [
+      "scan.advisories[].ghsaId",
+      "scan.advisories[].cveId",
+      "scan.advisories[].summary",
+      "scan.advisories[].packageName",
+      "scan.advisories[].ecosystem",
+      "scan.advisories[].vulnerableRange",
+      "scan.advisories[].fixedVersion",
+      "scan.advisories[].url",
+      "scan.advisories[].state.note",
+      "scan.advisories[].state.setBy",
+      "scan.degradedReason",
+    ],
+    calls: [
+      { label: "scan", args: { repoId: "r" }, client: { getScan: CVE_SCAN } },
+      { label: "no completed scan", args: { repoId: "r" }, client: { getScan: { scan: null } }, fixedText: true },
+      {
+        label: "invalid publishedAfter",
+        args: { repoId: "r", publishedAfter: `evil\u202e\n${"p".repeat(LIMIT + 50)}` },
+        client: { getScan: CVE_SCAN },
+        scalarOnly: true,
+        isError: true,
+      },
+    ],
+  },
   {
     name: "depsight_get_deps",
-    field: "dependencies[].name",
+    fields: ["dependencies[].name", "dependencies[].installedVersion", "dependencies[].latestVersion"],
     calls: [{ label: "deps", args: { repoId: "r" }, client: { getDeps: { summary: { total: 1 }, dependencies: [{ name: "p", installedVersion: "1" }] } } }],
   },
   {
     name: "depsight_get_license_report",
-    field: "summary (keys)",
+    fields: ["licenses[].license", "licenses[].packageName", "licenses[].version", "summary (keys)"],
     calls: [{ label: "license", args: { repoId: "r" }, client: { getLicense: { summary: { MIT: 1 }, licenses: [{ packageName: "p", license: "MIT" }] } } }],
   },
-  { name: "depsight_get_history", field: "repoName", calls: [{ label: "history", args: { repoId: "r" }, client: { getHistory: { repoName: "o/n", history: [{ riskScore: 1 }] } } }] },
-  { name: "depsight_list_policies", field: "policies[].name", calls: [{ label: "policies", args: {}, client: { listPolicies: { policies: [{ name: "p", rule: { deny: ["GPL"] } }] } } }] },
+  {
+    name: "depsight_get_history",
+    fields: ["repoName"],
+    calls: [{ label: "history", args: { repoId: "r" }, client: { getHistory: { repoName: "o/n", history: [{ riskScore: 1 }] } } }],
+  },
+  {
+    name: "depsight_list_policies",
+    fields: ["policies[].name", "policies[].rule (strings)"],
+    calls: [{ label: "policies", args: {}, client: { listPolicies: { policies: [{ name: "p", rule: { deny: ["GPL"] } }] } } }],
+  },
   {
     name: "depsight_evaluate_policy",
-    field: "violations[].message",
+    fields: ["violations[].policyName", "violations[].message", "violations[].affectedPackages[]"],
     calls: [{ label: "violations", args: { scanId: "s" }, client: { evaluatePolicy: { violations: [{ policyName: "p", message: "m", affectedPackages: ["a"] }], count: 1 } } }],
   },
   {
     name: "depsight_ci_analytics",
-    field: "data[].jobName",
+    fields: [
+      "data[].name",
+      "data[].workflowName",
+      "data[].jobName",
+      "data[].repoFullName",
+      "data[].jobs[].jobName",
+      "data[].jobs[].name",
+      "data[].shaRetryExamples[]",
+      "data[].byBranch (keys)",
+      "summaries[].repoFullName",
+      "summaries[].owner",
+      "summaries[].name",
+      "summaries[].topBottleneck",
+    ],
     calls: [
       { label: "repo scoped", args: { repoId: "r", type: "flaky" }, client: { getCiAnalytics: { type: "flaky", period: 30, data: [{ jobName: "j", workflowName: "w" }] } } },
       { label: "cross repo", args: {}, client: { getCiAnalyticsCrossRepo: { period: 30, summaries: [{ repoFullName: "o/n", topBottleneck: "j" }] } } },
@@ -105,12 +188,24 @@ const TOOLS: ToolSpec[] = [
   },
   {
     name: "depsight_get_sbom",
-    field: "vulnerabilities[].description",
+    fields: [
+      "metadata.component.name",
+      "metadata.component.version",
+      "components[].name",
+      "components[].version",
+      "components[].purl",
+      "components[].licenses[].license.id",
+      "components[].properties[].value",
+      "vulnerabilities[].id",
+      "vulnerabilities[].source.url",
+      "vulnerabilities[].description",
+      "vulnerabilities[].properties[].value",
+    ],
     calls: [{ label: "sbom", args: { repoId: "r" }, client: { getSbom: { bomFormat: "CycloneDX", components: [{ name: "p" }], vulnerabilities: [{ id: "v", description: "d" }] } } }],
   },
   {
     name: "depsight_rescan",
-    field: "degradedReason",
+    fields: ["degradedReason"],
     calls: [
       { label: "cves", args: { repoId: "r" }, client: { rescan: RESCAN_CVE }, scalarOnly: true },
       { label: "deps", args: { repoId: "r", target: "deps" }, client: { rescanDeps: RESCAN_DEPS } },
@@ -120,6 +215,7 @@ const TOOLS: ToolSpec[] = [
         args: { repoId: "r", target: "all" },
         client: { rescan: RESCAN_CVE, rescanDeps: new Error(`evil HTTP 500: {"a":"b\u202e\n${"q".repeat(LIMIT + 50)}"}`) },
         scalarOnly: true,
+        isError: true,
       },
     ],
   },
@@ -171,21 +267,31 @@ function allStrings(value: unknown, into: string[] = []): string[] {
   return into;
 }
 
-function expectContract(result: ToolResult, field: string, scalarOnly: boolean): void {
+/** The fields the notice names, read back from its text. */
+function noticeFields(notice: string): string[] {
+  const match = /\): (.+)\. Read their content/s.exec(notice);
+  expect(match).not.toBeNull();
+  return match![1].split(", ");
+}
+
+function expectContract(result: ToolResult, tool: ToolSpec, call: CallSpec): void {
   expect(result.content).toHaveLength(2);
   expect(result.content.map((b) => b.type)).toEqual(["text", "text"]);
+  expect(result.isError).toBe(call.isError);
   const strings = allStrings(JSON.parse(result.content[0].text));
   expect(strings.length).toBeGreaterThan(2);
   expect(strings.filter((s) => FORBIDDEN.test(s))).toEqual([]);
   expect(strings.filter((s) => s.length > LIMIT)).toEqual([]);
-  // Not a vacuous pass: the hostile text arrived, cleaned and cut.
-  expect(strings.some((s) => s.includes("evil"))).toBe(true);
-  expect(strings.some((s) => s.endsWith("…[truncated]"))).toBe(true);
-  if (!scalarOnly) expect(strings).toContain("k  k");
   // Structure whitespace aside, the raw text holds no control or format character.
   expect(result.content[0].text.replace(/\n/g, "")).not.toMatch(FORBIDDEN);
+  if (call.fixedText !== true) {
+    // Not a vacuous pass: the hostile text arrived, cleaned and cut.
+    expect(strings.some((s) => s.includes("evil"))).toBe(true);
+    expect(strings.some((s) => s.endsWith("…[truncated]"))).toBe(true);
+    if (call.scalarOnly !== true) expect(strings).toContain("k  k");
+  }
   const notice = result.content[1].text;
-  expect(notice).toContain(field);
+  expect(noticeFields(notice)).toEqual(call.isError === true ? [...tool.fields, "error"] : tool.fields);
   expect(notice).not.toMatch(FORBIDDEN);
   expect(notice).not.toContain("evil");
 }
@@ -204,8 +310,7 @@ describe("every registered tool passes its result through the one place", () => 
   it.each(successRows)("success result of %s", async (_label, tool, call) => {
     const handler = registeredHandlers(fakeClient(call.client, null)).get(tool.name);
     const result = await handler!(call.args);
-    expect(result.isError).toBe(call.label === "all, partial failure" ? true : undefined);
-    expectContract(result, tool.field, call.scalarOnly === true);
+    expectContract(result, tool, call);
   });
 
   const errorRows = TOOLS.map((tool) => [tool.name, tool, tool.calls[0]] as const);
@@ -221,7 +326,6 @@ describe("every registered tool passes its result through the one place", () => 
     expect(parsed.error).not.toMatch(FORBIDDEN);
     expect(parsed.error).toHaveLength(LIMIT);
     expect(parsed.error.startsWith('HTTP 500: {"detail":"bad ')).toBe(true);
-    expect(result.content[1].text).toContain(tool.field);
-    expect(result.content[1].text).toContain("error.");
+    expect(noticeFields(result.content[1].text)).toEqual([...tool.fields, "error"]);
   });
 });

@@ -3,14 +3,17 @@ import { z } from "zod";
 import type { DepsightClient } from "../client.js";
 import { errResult, ok, type ThirdPartyFields } from "./shared.js";
 
-/** Text in the result that outsiders write: workflow and job names come from
- *  workflow files, repository names from the repository owners. */
+/** Text in the result that outsiders write: workflow, job and branch names come
+ *  from workflow files and repositories, repository names from the repository
+ *  owners, commit ids from the runs GitHub reports. */
 const THIRD_PARTY_FIELDS: ThirdPartyFields = [
   "data[].name",
   "data[].workflowName",
   "data[].jobName",
   "data[].repoFullName",
   "data[].jobs[].jobName",
+  "data[].jobs[].name",
+  "data[].shaRetryExamples[]",
   "data[].byBranch (keys)",
   "summaries[].repoFullName",
   "summaries[].owner",

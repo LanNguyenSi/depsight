@@ -25,29 +25,60 @@ const CUT_MARKER = "…[truncated]";
 // leaves raw, so they are named here.
 const LINE_BREAKS = /\r\n|[\t\n\v\f\r\u0085\u2028\u2029]/g;
 const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}]/gu;
+// A surrogate half with no partner. It is replaced before Cc and Cf are
+// removed: removing a character between two lone halves would otherwise join
+// them into a new code point (U+DB40, U+200B, U+DC41 is U+E0041, a Cf tag
+// character). Without the u flag the pattern reads single code units. After
+// this step every surrogate sits in a pair, and a pair is never separated by
+// a removal, so the cleaning cannot create a character it removes.
+const LONE_SURROGATE =
+  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const REPLACEMENT = "\ufffd";
 
 function isHighSurrogate(unit: number): boolean {
   return unit >= 0xd800 && unit <= 0xdbff;
 }
 
-function cleanString(text: string): string {
-  const cleaned = text.replace(LINE_BREAKS, " ").replace(CONTROL_OR_FORMAT, "");
-  if (cleaned.length <= MAX_STRING_LENGTH) return cleaned;
-  let end = MAX_STRING_LENGTH - CUT_MARKER.length;
-  // Never leave the first half of a surrogate pair at the cut.
-  if (isHighSurrogate(cleaned.charCodeAt(end - 1))) end -= 1;
-  return cleaned.slice(0, end) + CUT_MARKER;
+/** `text` cut to at most `end` code units, never inside a surrogate pair. */
+function cutAt(text: string, end: number): string {
+  if (text.length <= end) return text;
+  const stop = isHighSurrogate(text.charCodeAt(end - 1)) ? end - 1 : end;
+  return text.slice(0, stop);
 }
 
-/** A key that stays unique among `taken` and within the length limit. */
-function uniqueKey(base: string, taken: Set<string>): string {
+function cleanString(text: string): string {
+  const cleaned = text
+    .replace(LONE_SURROGATE, REPLACEMENT)
+    .replace(LINE_BREAKS, " ")
+    .replace(CONTROL_OR_FORMAT, "");
+  if (cleaned.length <= MAX_STRING_LENGTH) return cleaned;
+  return cutAt(cleaned, MAX_STRING_LENGTH - CUT_MARKER.length) + CUT_MARKER;
+}
+
+/** Room kept at the end of a key for a suffix: "~" and ten digits. */
+const SUFFIX_ROOM = 11;
+
+/**
+ * A key that stays unique among `taken` and within the length limit. The next
+ * suffix to try is kept per base in `nextSuffix` (shared by all keys of one
+ * object), so n colliding keys cost n lookups and not n squared; the base is
+ * identified by the part of it that survives the longest suffix, which also
+ * covers keys that the length limit has cut to the same text.
+ */
+function uniqueKey(
+  base: string,
+  taken: Set<string>,
+  nextSuffix: Map<string, number>,
+): string {
   if (!taken.has(base)) return base;
-  for (let n = 2; ; n += 1) {
+  const stem = cutAt(base, MAX_STRING_LENGTH - SUFFIX_ROOM);
+  for (let n = nextSuffix.get(stem) ?? 2; ; n += 1) {
     const suffix = `~${n}`;
-    let end = Math.min(base.length, MAX_STRING_LENGTH - suffix.length);
-    if (isHighSurrogate(base.charCodeAt(end - 1))) end -= 1;
-    const candidate = base.slice(0, end) + suffix;
-    if (!taken.has(candidate)) return candidate;
+    const candidate = cutAt(base, MAX_STRING_LENGTH - suffix.length) + suffix;
+    if (!taken.has(candidate)) {
+      nextSuffix.set(stem, n + 1);
+      return candidate;
+    }
   }
 }
 
@@ -57,9 +88,10 @@ function sanitizeObject(source: Record<string, unknown>): Record<string, unknown
   // A key that cleaning leaves unchanged keeps its name; only a key that
   // cleaning changed gives way when two keys become equal.
   const taken = new Set(keys.filter((key, i) => cleaned[i] === key));
+  const nextSuffix = new Map<string, number>();
   const out: Record<string, unknown> = {};
   keys.forEach((key, i) => {
-    const name = cleaned[i] === key ? key : uniqueKey(cleaned[i], taken);
+    const name = cleaned[i] === key ? key : uniqueKey(cleaned[i], taken, nextSuffix);
     taken.add(name);
     // defineProperty keeps an own key such as __proto__ an ordinary key.
     Object.defineProperty(out, name, {
