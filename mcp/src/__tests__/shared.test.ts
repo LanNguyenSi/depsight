@@ -196,6 +196,13 @@ describe("string cleaning and bounding (every string, value and key, at any dept
     it.each([
       ["short keys", 10000, (i: number) => "a" + (i + 16384).toString(2).replace(/0/g, "\u200b").replace(/1/g, "\u200c")],
       ["keys that the length cut makes equal", 1500, (i: number) => "x".repeat(LIMIT + 5) + i],
+      // Pairs of a clean key and the same key with a removed character: the bases
+      // differ, but only in the part that the suffix replaces.
+      [
+        "keys that differ only where the suffix goes",
+        10000,
+        (i: number) => "x".repeat(LIMIT - 11) + String(i >> 1).padStart(11, "0") + (i % 2 ? "\u200b" : ""),
+      ],
     ])("keeps many colliding keys in linear time: %s", (_label, count, makeKey) => {
       const input: Record<string, number> = {};
       for (let i = 0; i < count; i += 1) input[makeKey(i)] = i;
