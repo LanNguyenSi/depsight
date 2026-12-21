@@ -311,28 +311,32 @@ describe('resolveRequestUser - dsat_ tokens are matched by hash', () => {
     expect(apiTokenFindUnique.mock.calls[0][0].where).toEqual({ token: STORED });
   });
 
-  it('still resolves a row that holds the raw token (not yet migrated), after the hash lookup missed', async () => {
-    const legacy = { ...row, id: 'tok-legacy', user: { ...row.user, id: 'user-legacy' } };
+  // AC2 negative control: a row that stores the raw value (not its hash) must
+  // authenticate nobody. The table below answers only the raw value, so a code
+  // path that queried the raw token would find the row and resolve it; the code
+  // must look the token up only by its hash and therefore never ask for it.
+  it.each([
+    ['active WRITE row', false],
+    ['revoked row', true],
+  ])('answers an unknown token when the row holds the raw value and not its hash (plaintext %s)', async (
+    _label: string,
+    revoked: boolean,
+  ) => {
+    const plaintext = {
+      ...row,
+      id: 'tok-plaintext',
+      revokedAt: revoked ? new Date('2026-01-01T00:00:00Z') : null,
+      user: { ...row.user, id: 'user-plaintext' },
+    };
     apiTokenFindUnique.mockImplementation(async (args: { where: { token: string } }) =>
-      args.where.token === RAW ? legacy : null,
-    );
-    headersMock.mockResolvedValue(buildHeaders({ authorization: `Bearer ${RAW}` }));
-
-    expect(await resolveRequestUser()).toMatchObject({ id: 'user-legacy', scope: 'READ' });
-    expect(apiTokenFindUnique.mock.calls.map((c) => c[0].where.token)).toEqual([STORED, RAW]);
-    expect(apiTokenUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'tok-legacy' } }),
-    );
-  });
-
-  it('does not resolve a revoked raw-token row through the fallback', async () => {
-    const legacy = { ...row, revokedAt: new Date('2026-01-01T00:00:00Z') };
-    apiTokenFindUnique.mockImplementation(async (args: { where: { token: string } }) =>
-      args.where.token === RAW ? legacy : null,
+      args.where.token === RAW ? plaintext : null,
     );
     headersMock.mockResolvedValue(buildHeaders({ authorization: `Bearer ${RAW}` }));
 
     expect(await resolveRequestUser()).toBeNull();
+    expect(apiTokenFindUnique).toHaveBeenCalledTimes(1);
+    expect(apiTokenFindUnique.mock.calls[0][0].where).toEqual({ token: STORED });
+    expect(apiTokenUpdate).not.toHaveBeenCalled();
   });
 
   it('does not resolve when the stored hash itself is presented as the bearer token', async () => {
@@ -343,13 +347,14 @@ describe('resolveRequestUser - dsat_ tokens are matched by hash', () => {
     expect(apiTokenFindUnique).not.toHaveBeenCalled();
   });
 
-  it('does not resolve a dsat_-prefixed value that is not the token, and hashes it before the lookup', async () => {
+  it('does not resolve a dsat_-prefixed value that is not the token, and hashes it before the single lookup', async () => {
     headersMock.mockResolvedValue(buildHeaders({ authorization: `Bearer dsat_${STORED}` }));
 
     expect(await resolveRequestUser()).toBeNull();
+    // Only the hash of the presented value is queried; there is no second
+    // lookup by the raw value, so the raw `dsat_<hash>` string never reaches the DB.
+    expect(apiTokenFindUnique).toHaveBeenCalledTimes(1);
     expect(apiTokenFindUnique.mock.calls[0][0].where.token).toBe(sha256Hex(`dsat_${STORED}`));
-    // The raw-value fallback looks up `dsat_<hash>`, which no hashed row holds.
-    expect(apiTokenFindUnique.mock.calls[1][0].where.token).toBe(`dsat_${STORED}`);
   });
 
   it('does not resolve a revoked token and does not stamp lastUsedAt', async () => {

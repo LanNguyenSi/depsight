@@ -3,7 +3,7 @@ type: concept
 title: Credentials and trust boundaries - who a request acts as, and which secrets are stored how
 description: an API route acts either for a NextAuth session user (always WRITE) or for the owner of a dsat_ Bearer token (READ or WRITE, matched by the SHA-256 of its value), and in both cases calls GitHub with that user's stored OAuth token; token management is session-only; the GitHub OAuth token (written at every GitHub sign-in, used by the cron, the PR webhook and CI ingestion) and the outgoing-webhook signing secret are stored as plaintext columns, the dsat_ token only as a SHA-256 hash, while the PR-scan webhook secret is sealed with AES-256-GCM bound to its row; outgoing webhook and Slack URLs pass the public-address check at save and again at every delivery; Dev Login exists only in development builds.
 tags: [auth, tokens, secrets, webhooks, security]
-timestamp: 2026-12-21T13:20:09Z
+timestamp: 2026-12-21T14:17:10Z
 sources:
   - lib/auth.ts
   - lib/auth-api.ts
@@ -35,7 +35,7 @@ GitHub sign-in requests the scopes `repo user:email read:org` (`lib/auth.ts:16-1
 `resolveRequestUser` decides the caller of every route that accepts a Bearer token:
 
 - A session user resolves first and always gets `WRITE` (`lib/auth-api.ts:49-60#"scope: 'WRITE',"`), with the token read from its `User` row by `getSessionGitHubToken`.
-- Otherwise an `Authorization: Bearer dsat_...` header is hashed with SHA-256 and the digest is looked up in `ApiToken.token` (a value without the `dsat_` prefix is refused before any lookup); when the digest finds nothing, a second lookup by the raw value finds a row the pre-push step has not hashed yet (a digest never starts with `dsat_`, so this cannot match a hashed row), and a revoked token resolves to nobody (`lib/auth-api.ts:72-89#"if (!record || record.revokedAt) return null;"`). The token resolves to its owner, the owner's GitHub token and the token's own scope (`lib/auth-api.ts:100-105#"scope: record.scope,"`).
+- Otherwise an `Authorization: Bearer dsat_...` header is hashed with SHA-256 and only the digest is looked up in `ApiToken.token` (a value without the `dsat_` prefix is refused before any lookup); only the hash authenticates, so a row that still holds the raw `dsat_` value matches nothing and answers 401 until the schema step hashes it (`npm run db:push`, or the `migrate` service on the hosted path), and a revoked token resolves to nobody (`lib/auth-api.ts:70-83#"if (!record || record.revokedAt) return null;"`). The token resolves to its owner, the owner's GitHub token and the token's own scope (`lib/auth-api.ts:94-98#"scope: record.scope,"`).
 
 A write route checks `hasWriteScope` (`lib/auth-api.ts:18-19#"return user.scope === 'WRITE';"`) and answers a `READ` token with `403`, for example `POST /api/scan` (`app/api/scan/route.ts:23-24#"return NextResponse.json({ error: 'This token does not have write access' }, { status: 403 });"`). Whatever the scope, the token caller's GitHub requests use the owner's stored OAuth token; `GET /api/repos`, open to `READ` tokens, lists repositories from GitHub with it (`app/api/repos/route.ts:19-24#"const allRepos = await getUserRepos(user.githubToken);"`).
 
@@ -60,7 +60,7 @@ Only sign-in writes the column: the GitHub sign-in callback, and Dev Login when 
 | Value | Column | At rest | Read by |
 | --- | --- | --- | --- |
 | GitHub OAuth token | `User.githubToken` (`prisma/schema.prisma:18#"stored in plaintext"`) | plaintext | `resolveRequestUser`, `getSessionGitHubToken` (session-only routes) and the three uses above; never the session object |
-| `dsat_` API token | `ApiToken.token` (`prisma/schema.prisma:231-234#"@unique"`) | SHA-256 hash (lowercase hex), unique, matched by the digest of the presented token; rows from before the hashing are converted in place by `prisma/pre-push/advisory-unique-key.sql` | `resolveRequestUser`; the raw value exists only in the response that minted it (or the output of `scripts/mint-api-token.ts`) |
+| `dsat_` API token | `ApiToken.token` (`prisma/schema.prisma:231-234#"@unique"`) | SHA-256 hash (lowercase hex), unique, matched only by the digest of the presented token; rows from before the hashing are converted in place by `prisma/pre-push/advisory-unique-key.sql` and answer 401 until that step has run | `resolveRequestUser`; the raw value exists only in the response that minted it (or the output of `scripts/mint-api-token.ts`) |
 | Outgoing webhook signing secret | `WebhookConfig.secret` (`prisma/schema.prisma:293#"// HMAC signing secret"`) | plaintext | the webhook delivery; write-only, no route returns it |
 | Slack incoming webhook URL | `SlackConfig.webhookUrl` (`prisma/schema.prisma:307#"// Slack incoming webhook URL"`) | plaintext | the Slack delivery; also returned by `GET /api/slack` and `POST /api/slack` |
 | PR-scan webhook secret | `Repo.webhookSecretEnc` (`prisma/schema.prisma:46-48#"webhookSecretEnc"`) | sealed (AES-256-GCM) | the PR-scan webhook route; `GET /api/webhook-secrets` also opens it to report `usable`, without returning it (`app/api/webhook-secrets/route.ts:52#"usable: row.webhookSecretEnc !== null && openWebhookSecret(row.webhookSecretEnc, row.id) !== null,"`); the plaintext is shown only when it is minted |

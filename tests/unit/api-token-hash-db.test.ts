@@ -132,6 +132,12 @@ describe.skipIf(!BASE_URL)('API token hashing against Postgres', () => {
         const before = await snapshot(client);
         expect(before.find((r) => r.id === 't-write')?.token).toBe(RAW_WRITE);
 
+        // Only the hash authenticates: until the schema step has hashed the
+        // plaintext rows, presenting their raw value authenticates nobody.
+        expect(await authenticate(RAW_WRITE)).toBeNull();
+        expect(await authenticate(RAW_READ)).toBeNull();
+        expect(await authenticate(RAW_REVOKED)).toBeNull();
+
         const first = prePush(url);
         expect(first.ok, first.output).toBe(true);
         const after = await snapshot(client);
