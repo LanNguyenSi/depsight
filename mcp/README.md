@@ -64,7 +64,7 @@ Create a token on the depsight Settings page, in the API tokens section. Choose 
 
 API tokens live in the `ApiToken` Prisma model, are scoped to a single depsight user, and each carries a `READ` or `WRITE` scope.
 
-Operator alternative (needs `DATABASE_URL` and the user's internal id), inside the depsight repo:
+Operator alternative (needs `DATABASE_URL` and the user's internal id), inside the depsight repo. Run `npm ci` in the repository root first: it installs `tsx` and generates the Prisma client the script loads.
 
 ```bash
 # ensure DATABASE_URL is set in your shell
