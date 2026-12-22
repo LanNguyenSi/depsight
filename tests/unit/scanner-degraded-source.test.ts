@@ -595,6 +595,11 @@ describe('Packagist source', () => {
     fetchMock.mock.calls.filter(([url]) => String(url) === PACKAGIST_ADVISORIES);
   const namesAsked = (init: unknown) => ((init as RequestInit).body as URLSearchParams).getAll('packages[]');
 
+  // `reportedAt` carries no zone: with a local one away from UTC a reading as
+  // local time gives another instant.
+  beforeEach(() => vi.stubEnv('TZ', 'America/New_York'));
+  afterEach(() => vi.unstubAllEnvs());
+
   async function scan(fixture: FetchFixture, repo: GitHubFixture = PHP_REPO) {
     seedHealthyAtT1();
     setGitHub(repo);
