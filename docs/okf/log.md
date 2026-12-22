@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-22T09:08:13Z, re-verified after the self-hosting chapter gained the way back to an older release and the override stack's schema command: no cited statement of this doc changed
 - 2026-12-22T08:43:28Z, re-stamp of `rescan-and-staleness.md` after `docs/configuration.md` described the schema step of the self-host `make prod`; `SCAN_INTERVAL_MINUTES` is still documented there and the claims hold.
 - 2026-12-21T14:17:11Z, re-stamp of `credentials-and-trust-boundaries.md`, `mcp-vs-web-api.md`, `rescan-and-staleness.md` after the lookup of an API token by its raw value was removed; the credentials doc states that only the hash authenticates, the other two make no claim about it.
 - 2026-12-21T13:20:11Z, re-stamp of `credentials-and-trust-boundaries.md`, `pr-scan-semantics.md`, `rescan-and-staleness.md` after the startup run of the auto-scan cron began to count a repository sync as a run and to wait at most 5 seconds for its answer; `rescan-and-staleness.md` states it, the cited lines and claims of the other two are unchanged.
