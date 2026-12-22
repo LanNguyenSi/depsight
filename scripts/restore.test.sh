@@ -982,10 +982,15 @@ REAL_LOAD='*ON_ERROR_STOP=1 -U depsight -d depsight'
   k1=0; grep -q "committed" <<< "$out_text" && k1=1
   run_restore 'FAKE_KILL_ON=* start *' -- --yes "$DUMP"; r2=$rc
   k2=1; grep -q "committed" <<< "$out_text" && k2=0
-  if [ "$r1" = 4 ] && [ "$k1" = 1 ] && [ "$r2" = 4 ] && [ "$k2" = 0 ] && grep -q "start app" <<< "$out_text" && no_tmp_left; then
+  o2="$out_text"
+  # an app that was not running before gets its start command too, and nothing starts it
+  run_restore 'FAKE_KILL_ON=* run *' FAKE_RUNNING=db -- --yes "$DUMP"
+  k3=0; [ "$rc" = 4 ] && grep -qF "then start the app with: docker compose -f $COMPOSE_FILE start app" <<< "$out_text" \
+    && ! grep -q ' start app' "$FAKE_DOCKER_LOG" && k3=1
+  if [ "$r1" = 4 ] && [ "$k1" = 1 ] && [ "$r2" = 4 ] && [ "$k2" = 0 ] && [ "$k3" = 1 ] && grep -q "start app" <<< "$o2" && no_tmp_left; then
     pass "(z2) signal after the COMMIT -> exit 4 saying the restore is committed (migrate and start)"
   else
-    fail "(z2) signal after COMMIT: r1=$r1 k1=$k1 r2=$r2 out=$out_text"
+    fail "(z2) signal after COMMIT: r1=$r1 k1=$k1 r2=$r2 k3=$k3 out=$o2 / $out_text"
   fi
 }
 

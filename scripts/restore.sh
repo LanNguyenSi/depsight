@@ -40,9 +40,10 @@
 #   7. runs the migrate service (RESTORE_MIGRATE_SERVICE), so a dump that predates a
 #      schema change gets the columns and tables the deployed code expects, exactly
 #      as every deploy does (`prisma db push`). `make restore-selfhost` runs it too, on
-#      docker-compose.yml. It runs with --no-deps: db was checked as running in step 2, and
-#      compose must not recreate it from this one file (an override next to it would be lost). With RESTORE_MIGRATE_SERVICE empty this step is skipped and the
-#      script says so (when to do that: docs/configuration.md, Backup and restore on the
+#      docker-compose.yml. It runs with --no-deps: db was checked as running in step 2,
+#      and compose must not recreate it from this one file (an override next to it would
+#      be lost). With RESTORE_MIGRATE_SERVICE empty this step is skipped and the script
+#      says so (when to do that: docs/configuration.md, Backup and restore on the
 #      self-hosting stack),
 #   8. starts the app again, only after steps 6 and 7 succeeded. After a failure the
 #      app stays stopped on purpose: look at the error first. An app that was not running
@@ -218,7 +219,7 @@ on_signal() {
   if [ "$committed" -eq 1 ]; then
     echo "restore: interrupted after the restore committed; the database has the content of the dump" >&2
     [ -z "$MIGRATE_SERVICE" ] || echo "restore: the $MIGRATE_SERVICE step did not run; apply the schema with: $migrate_hint" >&2
-    [ "$stopped_app" -eq 0 ] || echo "restore: $APP_SERVICE is still stopped; start it with: $start_hint" >&2
+    [ -z "$APP_SERVICE" ] || echo "restore: then start the app with: $start_hint" >&2
     exit 4
   fi
   echo "restore: interrupted before psql confirmed the load; if only this script was stopped, psql may have finished and the database may already hold the dump: check it before assuming it is unchanged" >&2
@@ -558,6 +559,6 @@ if [ "$stopped_app" -eq 1 ]; then
     exit 4
   fi
 elif [ -n "$APP_SERVICE" ]; then
-  echo "restore: $APP_SERVICE was not running and was not started; start it with: $start_hint"
+  echo "restore: $APP_SERVICE was not running and was not started; start it with: $start_hint (this needs an existing $APP_SERVICE container; without one see docs/configuration.md, Backup and restore)"
 fi
 echo "restore: done"
