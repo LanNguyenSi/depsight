@@ -1275,11 +1275,12 @@ newest="$bd/depsight-20300101_000000.sql"
   unset -f echo
   [ "$rc" = 4 ] && [ "$err_text" = "backup --check: the check itself failed (status 0)" ] \
     && [ -z "$out_text" ] && ! used_docker || got="${got}no_line:rc=$rc/[$err_text];"
+  # bash directly and not through env: the env of uutils opens a closed stream as /dev/null
   : > "$FAKE_DOCKER_LOG"; rc=0
-  env PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$bd" "$BACKUP_SCRIPT" --check >&- 2>/dev/null || rc=$?
+  PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$bd" "$BASH" "$BACKUP_SCRIPT" --check >&- 2>/dev/null || rc=$?
   [ "$rc" = 4 ] && ! used_docker || got="${got}closed_stdout:rc=$rc;"
   rc=0
-  env PATH="$(stub_path closed_stderr date "echo 09")" BACKUP_DIR="$bd" "$BACKUP_SCRIPT" --check >/dev/null 2>&- || rc=$?
+  PATH="$(stub_path closed_stderr date "echo 09")" BACKUP_DIR="$bd" "$BASH" "$BACKUP_SCRIPT" --check >/dev/null 2>&- || rc=$?
   [ "$rc" = 4 ] && ! used_docker || got="${got}closed_stderr:rc=$rc;"
   if [ -z "$got" ]; then
     pass "(s12d) --check: an arithmetic error, a missing or disturbed pass line and a closed stdout or stderr -> exit 4, no dump"
