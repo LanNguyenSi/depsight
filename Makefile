@@ -94,8 +94,13 @@ restore: ## Restore a dump: make restore FILE=backups/depsight-<ts>.sql CONFIRM=
 backup-selfhost: ## Dump the self-hosting Postgres (docker-compose.yml) into backups/
 	BACKUP_COMPOSE_FILE=docker-compose.yml scripts/backup.sh
 
-restore-selfhost: ## Restore on the self-hosting stack: make restore-selfhost FILE=... CONFIRM=yes [NO_PRE_BACKUP=yes]; no schema step, apply it after (destructive)
-	BACKUP_COMPOSE_FILE=docker-compose.yml RESTORE_MIGRATE_SERVICE= scripts/restore.sh $(if $(filter yes,$(CONFIRM)),--yes) $(if $(filter yes,$(NO_PRE_BACKUP)),--no-pre-backup) $(FILE)
+# The recipe does not set RESTORE_MIGRATE_SERVICE on purpose: unset, restore.sh runs the migrate
+# service of docker-compose.yml before it starts the app; an empty value from the make command
+# line or the environment reaches it and skips that step (docs/configuration.md, Backup and
+# restore on the self-hosting stack).
+# < /dev/null: the same reason as in prod, compose must not take an answer at a terminal.
+restore-selfhost: ## Restore on the self-hosting stack and apply the schema: make restore-selfhost FILE=... CONFIRM=yes [NO_PRE_BACKUP=yes] [RESTORE_MIGRATE_SERVICE= skips the schema step] (destructive)
+	BACKUP_COMPOSE_FILE=docker-compose.yml scripts/restore.sh $(if $(filter yes,$(CONFIRM)),--yes) $(if $(filter yes,$(NO_PRE_BACKUP)),--no-pre-backup) $(FILE) < /dev/null
 
 # ── Run commands inside dev container ───────────────────────────────
 

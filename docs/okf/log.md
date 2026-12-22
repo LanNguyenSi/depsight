@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-22T14:06:08Z, re-verified after the backup section of `docs/configuration.md` described the schema step of `make restore-selfhost` (`rescan-and-staleness.md`): the cited `SCAN_INTERVAL_MINUTES` row did not change.
 - 2026-12-22T13:53:41Z, re-verified after `scripts/backup.sh` gained a check mode and the backup section of `docs/configuration.md` describes it (`rescan-and-staleness.md`): the cited `SCAN_INTERVAL_MINUTES` row did not change.
 - 2026-12-22T09:37:02Z, `rescan-and-staleness.md` re-verified after the self-hosting chapter limited its override text to an override that changes only `app`: no cited statement changed
 - 2026-12-22T09:08:13Z, `rescan-and-staleness.md` re-verified after the self-hosting chapter gained the way back to an older release and the override stack's schema command: no cited statement of this doc changed

@@ -194,7 +194,7 @@ no_tmp_left() {
   l_ver="$(line_of ' psql --version')"; l_create="$(line_of '-c CREATE DATABASE "restore_scratch_')"
   l_scratch="$(line_of '-d restore_scratch_[0-9a-f]*$')"; l_drop="$(line_of '-c DROP DATABASE IF EXISTS "restore_scratch_')"
   l_stop="$(line_of ' stop app')"; l_dump="$(line_of ' pg_dump ')"; l_psql="$(line_of 'psql -X -v ON_ERROR_STOP=1 -U depsight -d depsight$')"
-  l_mig="$(line_of ' run --rm -T --build migrate')"; l_start="$(line_of ' start app')"
+  l_mig="$(line_of ' run --rm -T --no-deps --build migrate')"; l_start="$(line_of ' start app')"
   order="$l_ver,$l_create,$l_scratch,$l_drop,$l_stop,$l_dump,$l_psql,$l_mig,$l_start"
   if [ "$rc" -eq 0 ] && stdin_is_reset_plus_dump \
     && grep -q "exec -T db psql -X -v ON_ERROR_STOP=1 -U depsight -d depsight$" "$FAKE_DOCKER_LOG" \
@@ -290,10 +290,23 @@ no_tmp_left() {
   fi
 }
 
-# (j) app not running: no stop, no start
+# (j) app not running: no stop, no start, and the start command is printed, with and without
+# the schema step. No such line when the script starts the app or leaves the app alone
 {
-  run_restore FAKE_RUNNING=db -- --yes "$DUMP"
-  if [ "$rc" -eq 0 ] && ! grep -q -E ' (stop|start) ' "$FAKE_DOCKER_LOG" && grep -q ' run --rm -T --build migrate' "$FAKE_DOCKER_LOG"; then pass "(j) app not running: not stopped, not started"; else fail "(j) app not running: rc=$rc"; fi
+  hint="start it with: docker compose -f $COMPOSE_FILE start app (this needs an existing app container;"
+  run_restore FAKE_RUNNING=db -- --yes "$DUMP"; r1=$rc; o1="$out_text"
+  c1=0; grep -q -E ' (stop|start) ' "$FAKE_DOCKER_LOG" && c1=1
+  grep -q ' run --rm -T --no-deps --build migrate' "$FAKE_DOCKER_LOG" || c1=1
+  run_restore FAKE_RUNNING=db RESTORE_MIGRATE_SERVICE= -- --yes "$DUMP"; r2=$rc; o2="$out_text"
+  grep -q -E ' (stop|start|run) ' "$FAKE_DOCKER_LOG" && c1=1
+  run_restore -- --yes "$DUMP"; r3=$rc; o3="$out_text"
+  run_restore RESTORE_APP_SERVICE= -- --yes "$DUMP"; r4=$rc; o4="$out_text"
+  if [ "$r1$r2$r3$r4" = 0000 ] && [ "$c1" = 0 ] && grep -qF "$hint" <<< "$o1" && grep -qF "$hint" <<< "$o2" \
+    && ! grep -q "start it with" <<< "$o3" && ! grep -q "start it with" <<< "$o4"; then
+    pass "(j) app not running: not stopped, not started, the start command printed; not otherwise"
+  else
+    fail "(j) app not running: rc=$r1/$r2/$r3/$r4 calls=$c1 // $o1 // $o2 // $o3 // $o4"
+  fi
 }
 
 # (k) RESTORE_APP_SERVICE empty -> app left alone even when running; set -> that service is used
@@ -366,21 +379,32 @@ no_tmp_left() {
   fi
 }
 
-# (q) the migrate step fails: exit 4, app stays stopped, no start call
+# (q) the migrate step fails: exit 4, app stays stopped, no start call. The output names the
+# schema command and then the start command, also when the app was not running before the
+# restore; with no app service there is no start command
 {
-  run_restore FAKE_MIGRATE_FAIL=1 -- --yes "$DUMP"
-  if [ "$rc" -eq 4 ] && ! grep -q ' start app' "$FAKE_DOCKER_LOG" && grep -q "still stopped" <<< "$out_text"; then
-    pass "(q) migrate failure -> exit 4, app left stopped"
+  migrate_cmd="apply the schema with: docker compose -f $COMPOSE_FILE run --rm -T --no-deps --build migrate"
+  start_cmd="then start the app with: docker compose -f $COMPOSE_FILE start app"
+  run_restore FAKE_MIGRATE_FAIL=1 -- --yes "$DUMP"; r1=$rc; o1="$out_text"
+  s1=0; grep -q ' start app' "$FAKE_DOCKER_LOG" && s1=1
+  run_restore FAKE_MIGRATE_FAIL=1 FAKE_RUNNING=db -- --yes "$DUMP"; r2=$rc; o2="$out_text"
+  run_restore FAKE_MIGRATE_FAIL=1 RESTORE_APP_SERVICE= -- --yes "$DUMP"; r3=$rc; o3="$out_text"
+  if [ "$r1$r2$r3" = 444 ] && [ "$s1" = 0 ] \
+    && grep -q "the dump is restored" <<< "$o1" && grep -q "still stopped" <<< "$o1" \
+    && grep -qF "$migrate_cmd" <<< "$o1" && grep -qF "$start_cmd" <<< "$o1" \
+    && ! grep -q "still stopped" <<< "$o2" && grep -qF "$migrate_cmd" <<< "$o2" && grep -qF "$start_cmd" <<< "$o2" \
+    && grep -qF "$migrate_cmd" <<< "$o3" && ! grep -q "start the app" <<< "$o3"; then
+    pass "(q) migrate failure -> exit 4, app left stopped, the schema and start commands named"
   else
-    fail "(q) migrate failure: rc=$rc"
+    fail "(q) migrate failure: rc=$r1/$r2/$r3 started=$s1 // $o1 // $o2 // $o3"
   fi
 }
 
 # (r) RESTORE_MIGRATE_SERVICE: unset = migrate, empty = skipped, a name = that service
 {
-  run_restore -- --yes "$DUMP"; u1=0; grep -q ' run --rm -T --build migrate' "$FAKE_DOCKER_LOG" && u1=1; r1=$rc
+  run_restore -- --yes "$DUMP"; u1=0; grep -q ' run --rm -T --no-deps --build migrate' "$FAKE_DOCKER_LOG" && u1=1; r1=$rc
   run_restore RESTORE_MIGRATE_SERVICE= -- --yes "$DUMP"; u2=0; grep -q ' run ' "$FAKE_DOCKER_LOG" && u2=1; r2=$rc
-  run_restore RESTORE_MIGRATE_SERVICE=schema -- --yes "$DUMP"; u3=0; grep -q ' run --rm -T --build schema' "$FAKE_DOCKER_LOG" && u3=1; r3=$rc
+  run_restore RESTORE_MIGRATE_SERVICE=schema -- --yes "$DUMP"; u3=0; grep -q ' run --rm -T --no-deps --build schema' "$FAKE_DOCKER_LOG" && u3=1; r3=$rc
   if [ "$r1$r2$r3" = 000 ] && [ "$u1" = 1 ] && [ "$u2" = 0 ] && [ "$u3" = 1 ]; then
     pass "(r) RESTORE_MIGRATE_SERVICE: default migrate, empty skips, a name is honoured"
   else
@@ -958,10 +982,18 @@ REAL_LOAD='*ON_ERROR_STOP=1 -U depsight -d depsight'
   k1=0; grep -q "committed" <<< "$out_text" && k1=1
   run_restore 'FAKE_KILL_ON=* start *' -- --yes "$DUMP"; r2=$rc
   k2=1; grep -q "committed" <<< "$out_text" && k2=0
-  if [ "$r1" = 4 ] && [ "$k1" = 1 ] && [ "$r2" = 4 ] && [ "$k2" = 0 ] && grep -q "start app" <<< "$out_text" && no_tmp_left; then
+  o2="$out_text"
+  # an app that was not running before gets its start command too, and nothing starts it
+  run_restore 'FAKE_KILL_ON=* run *' FAKE_RUNNING=db -- --yes "$DUMP"
+  k3=0; [ "$rc" = 4 ] && grep -qF "then start the app with: docker compose -f $COMPOSE_FILE start app" <<< "$out_text" \
+    && ! grep -q ' start app' "$FAKE_DOCKER_LOG" && k3=1
+  # with an empty RESTORE_APP_SERVICE no start command is named
+  run_restore 'FAKE_KILL_ON=* run *' RESTORE_APP_SERVICE= -- --yes "$DUMP"
+  k4=0; [ "$rc" = 4 ] && ! grep -q "start the app with" <<< "$out_text" && k4=1
+  if [ "$r1" = 4 ] && [ "$k1" = 1 ] && [ "$r2" = 4 ] && [ "$k2" = 0 ] && [ "$k3" = 1 ] && [ "$k4" = 1 ] && grep -q "start app" <<< "$o2" && no_tmp_left; then
     pass "(z2) signal after the COMMIT -> exit 4 saying the restore is committed (migrate and start)"
   else
-    fail "(z2) signal after COMMIT: r1=$r1 k1=$k1 r2=$r2 out=$out_text"
+    fail "(z2) signal after COMMIT: r1=$r1 k1=$k1 r2=$r2 k3=$k3 k4=$k4 out=$o2 / $out_text"
   fi
 }
 
@@ -979,13 +1011,15 @@ REAL_LOAD='*ON_ERROR_STOP=1 -U depsight -d depsight'
   fi
 }
 
-# (sh1) skipping the migrate step is announced: an empty RESTORE_MIGRATE_SERVICE (what
-# make restore-selfhost passes) prints the skip and the way
+# (sh1) skipping the migrate step is announced: an empty RESTORE_MIGRATE_SERVICE (the skip
+# call of make restore-selfhost) prints the skip and the way
 # to apply the schema; unset (migrate runs) and a named service print nothing of it
 {
   run_restore RESTORE_MIGRATE_SERVICE= -- --yes "$DUMP"; r1=$rc; o1="$out_text"
   s1=0; grep -q "schema step skipped" <<< "$o1" && s1=1
   d1=0; grep -q "restore: done" <<< "$o1" && d1=1
+  grep -q "only if the dump predates the deployed code" <<< "$o1" || s1=0
+  grep -q "for a dump of a newer release leave the schema as it is" <<< "$o1" || s1=0
   run_restore -- --yes "$DUMP"; r2=$rc; s2=0; grep -q "schema step skipped" <<< "$out_text" && s2=1
   run_restore RESTORE_MIGRATE_SERVICE=schema -- --yes "$DUMP"; r3=$rc; s3=0; grep -q "schema step skipped" <<< "$out_text" && s3=1
   if [ "$r1$r2$r3" = 000 ] && [ "$s1" = 1 ] && [ "$d1" = 1 ] && [ "$s2" = 0 ] && [ "$s3" = 0 ]; then

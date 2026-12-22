@@ -801,15 +801,39 @@ if command -v make > /dev/null 2>&1; then
   else
     fail "(r8) make stdin: rc=$rc $(grep '^stdin:' "$FAKE_DOCKER_LOG" || true)"
   fi
-  # (r9) the self-hosting backup and restore targets name docker-compose.yml, and the restore
-  # runs without a migrate service (dry run: make prints the recipe and runs nothing)
+  # (r9) the self-hosting backup and restore targets name docker-compose.yml. backup-selfhost is a
+  # dry run (make prints the recipe). restore-selfhost runs for real against a stub
+  # scripts/restore.sh that reports what reaches it: RESTORE_MIGRATE_SERVICE stays unset (the
+  # migrate service runs) unless the make command line or the environment passes it empty (the
+  # schema step is skipped), the command line wins over the environment, and no stdin is passed on.
   run_make -- -n backup-selfhost; a=$rc; o_a="$out_text"
-  run_make -- -n restore-selfhost FILE=dump.sql CONFIRM=yes; b=$rc
-  if [ "$a" -eq 0 ] && [ "$b" -eq 0 ] && grep -q '^BACKUP_COMPOSE_FILE=docker-compose.yml scripts/backup.sh' <<< "$o_a" \
-    && grep -q '^BACKUP_COMPOSE_FILE=docker-compose.yml RESTORE_MIGRATE_SERVICE= scripts/restore.sh --yes  *dump.sql' <<< "$out_text"; then
-    pass "(r9) make backup-selfhost and restore-selfhost pass the self-hosting file, the restore an empty migrate service"
+  stub_dir="$WORKDIR/r9"; mkdir -p "$stub_dir/scripts"
+  cat > "$stub_dir/scripts/restore.sh" <<'STUB'
+#!/usr/bin/env bash
+if IFS= read -r line; then in="$line"; else in=none; fi
+echo "file=${BACKUP_COMPOSE_FILE-unset} migrate=${RESTORE_MIGRATE_SERVICE-unset} args=$* stdin=$in"
+STUB
+  chmod +x "$stub_dir/scripts/restore.sh"
+  # <environment value or -> <make command line value or -> <what restore.sh must see>
+  got=""; want=""
+  while read -r in_env on_line seen; do
+    envs=(); vars=()
+    [ "$in_env" = - ] || envs=(RESTORE_MIGRATE_SERVICE="${in_env#=}")
+    [ "$on_line" = - ] || vars=(RESTORE_MIGRATE_SERVICE="${on_line#=}")
+    seen_text="$(env -u RESTORE_MIGRATE_SERVICE -u MAKEFLAGS ${envs[@]+"${envs[@]}"} make -s -C "$stub_dir" -f "$REPO_DIR/Makefile" \
+      restore-selfhost FILE=dump.sql CONFIRM=yes ${vars[@]+"${vars[@]}"} 2>&1 <<< y | tr -s ' ')"
+    got="$got$seen_text;"
+    want="${want}file=docker-compose.yml migrate=${seen#=} args=--yes dump.sql stdin=none;"
+  done <<'ROWS'
+- - unset
+- = =
+= - =
+schema = =
+ROWS
+  if [ "$a" -eq 0 ] && grep -q '^BACKUP_COMPOSE_FILE=docker-compose.yml scripts/backup.sh' <<< "$o_a" && [ "$got" = "$want" ]; then
+    pass "(r9) make backup-selfhost and restore-selfhost pass the self-hosting file, the restore leaves the migrate service alone unless it is passed empty"
   else
-    fail "(r9) make selfhost targets: $a/$b $o_a // $out_text"
+    fail "(r9) make selfhost targets: $a $o_a // $got"
   fi
   # (r5) make backup passes the guard on to backup.sh: refused on a mismatch, FORCE=1 goes on
   run_make BACKUP_DIR="$WORKDIR/r5a" FAKE_IDS=c1 FAKE_INSPECT_OUT="$SELF_LABEL" -- backup; a=$rc; dir_a=0; [ -d "$WORKDIR/r5a" ] && dir_a=1
