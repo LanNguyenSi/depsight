@@ -21,13 +21,20 @@ const MAX_AFFECTED_VERSIONS_CHARS = 4096;
 export type PackagistRangeMatch =
   | {
       status: 'affected';
-      /** The whole contiguous run that holds the version, as `>=a <b`. */
+      /**
+       * The whole contiguous run that holds the version, as `>=a <b`. For
+       * display, not to be parsed again.
+       */
       vulnerableRange: string;
-      /** The version that ends the run; null where it names none. */
+      /**
+       * The version that ends the run; null where the advisory names none (an
+       * inclusive, open or computed end) or where that version is affected.
+       */
       fixedVersion: string | null;
     }
   | { status: 'not-affected' }
-  | { status: 'unreadable' };
+  /** `what` names the side that is not read: `range` also when neither is. */
+  | { status: 'unreadable'; what: 'range' | 'version' };
 
 /** The parts of a normalised version: digit strings and suffix words. */
 type Version = string[];
@@ -35,8 +42,10 @@ type Version = string[];
 interface End {
   version: Version;
   inclusive: boolean;
-  /** The version as the advisory writes it. */
+  /** The version as a range shows it. */
   text: string;
+  /** Worked out from a wildcard or a short hyphen end, not written. */
+  computed?: boolean;
 }
 
 /** A null end is unbounded. */
@@ -68,7 +77,7 @@ const WILDCARD_RANGE = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.[xX*])+$/;
 const BUILD_METADATA = /^([^,\s+]+)\+\S+$/;
 const COMPARATOR = /^(>=|<=|>|<|=)?[ \t\n\r\f\v]*/;
 const STABILITY_FLAG = /^(stable|rc|beta|alpha|dev)$/i;
-const SPACE_CHARS = ' \t\n\r\f\v\0';
+const SPACE_CHARS = ' \t\n\r\f\v';
 
 /** A loop, since `/\s+$/` takes quadratic time over a run of spaces. */
 function trimSpace(text: string): string {
@@ -182,6 +191,7 @@ function firstOf(numbers: string[], inclusive: boolean): End {
     version: withoutLeadingZeros([...numbers, '0', '0', '0'].slice(0, 4).concat('dev')),
     inclusive,
     text: numbers.join('.'),
+    computed: true,
   };
 }
 
@@ -276,6 +286,8 @@ function narrower(a: End | null, b: End | null, side: 1 | -1): End | null {
   if (!a || !b) return a ?? b;
   const order = compareVersions(a.version, b.version) * side;
   if (order !== 0) return order > 0 ? a : b;
+  // Of two exclusive ends at one version, the written one.
+  if (a.computed && !b.inclusive) return b;
   return a.inclusive ? b : a;
 }
 
@@ -328,6 +340,8 @@ function laterUpperEnd(a: End | null, b: End | null): End | null {
   if (!a || !b) return null;
   const order = compareVersions(a.version, b.version);
   if (order !== 0) return order > 0 ? a : b;
+  // As in `narrower`, a written end over a computed one.
+  if (b.computed) return a;
   return a.inclusive ? a : b;
 }
 
@@ -352,9 +366,10 @@ function rangeText({ lower, upper }: Range): string {
   return parts.join(' ') || '*';
 }
 
-/** The exclusive upper end of a run, unless that release is affected itself. */
+/** The written, exclusive upper end of a run, unless that release is affected. */
 function fixedVersionOf({ upper }: Range, runs: Range[]): string | null {
   if (!upper || upper.inclusive) return null;
+  if (upper.computed) return null;
   const release = normalize(upper.text);
   return release && !runs.some((run) => contains(run, release)) ? upper.text : null;
 }
@@ -363,12 +378,11 @@ export function matchPackagistRange(
   version: string,
   affectedVersions: string,
 ): PackagistRangeMatch {
-  if (version.length > MAX_VERSION_CHARS || affectedVersions.length > MAX_AFFECTED_VERSIONS_CHARS) {
-    return { status: 'unreadable' };
-  }
-  const installed = normalize(version);
-  const ranges = parseRanges(affectedVersions);
-  if (!installed || !ranges) return { status: 'unreadable' };
+  const installed = version.length > MAX_VERSION_CHARS ? null : normalize(version);
+  const ranges =
+    affectedVersions.length > MAX_AFFECTED_VERSIONS_CHARS ? null : parseRanges(affectedVersions);
+  if (!ranges) return { status: 'unreadable', what: 'range' };
+  if (!installed) return { status: 'unreadable', what: 'version' };
   const runs = joinRanges(ranges);
   const run = runs.find((candidate) => contains(candidate, installed));
   if (!run) return { status: 'not-affected' };

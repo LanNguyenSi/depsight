@@ -8,6 +8,11 @@ import { matchPackagistRange } from '@/lib/cve/packagist-range';
 import { MAX_VERSION_CHARS } from '@/lib/scan/work-budget';
 
 const status = (version: string, text: string) => matchPackagistRange(version, text).status;
+/** The status, or for `unreadable` the side that is not read. */
+const outcome = (version: string, text: string) => {
+  const answer = matchPackagistRange(version, text);
+  return answer.status === 'unreadable' ? answer.what : answer.status;
+};
 
 describe('matchPackagistRange agrees with composer/semver', () => {
   it.each<[string, string, 'yes' | 'no']>([
@@ -87,6 +92,20 @@ describe('matchPackagistRange agrees with composer/semver', () => {
     ['< over <= at one version', '1.0.0', '<=1.0.0,<1.0.0-stable', 'no'],
     ['< over <= at one version, turned', '1.0.0', '<1.0.0-stable,<=1.0.0', 'no'],
     ['a version ending in - before two separators', '1.5', '>=1.0-  <2.0', 'yes'],
+    ['the suffix a', '1.0.0a1', '<1.0.0-alpha2', 'yes'],
+    ['the suffix b', '1.0.0b1', '<1.0.0-beta2', 'yes'],
+    ['the suffix patch', '1.0.0-patch1', '>1.0.0', 'yes'],
+    ['an underscore before a suffix', '1.0.0_beta1', '<1.0.0', 'no'],
+    ['a number of over five digits is a date', '20200101', '<20200101.0', 'yes'],
+    ['a date with colons', '2020:01:02', '<2020:01:03', 'yes'],
+    ['a date with two numbers after it', '2020-01-01-1-2', '<2020-01-01-1-3', 'yes'],
+    ['an upper-case X', '11.5', '11.X', 'yes'],
+    ['a v before a wildcard', '1.5', 'v1.x', 'yes'],
+    ['build metadata with a second +', '1.0', '=1.0+a+b', 'yes'],
+    ['a tab after an operator', '1.0', '>=\t1.0', 'yes'],
+    ['a flag after -STABLE', '1.0.0-STABLE', '<=1.0.0-STABLE@RC', 'no'],
+    ['two flags', '1.0', '1.0@dev@dev', 'yes'],
+    ['<= at the computed end of a wildcard', '12.0.0-dev', '11.x,<=12-dev', 'no'],
   ])('%s: %s in "%s": %s', (_, version, text, affected) => {
     expect(status(version, text)).toBe(affected === 'yes' ? 'affected' : 'not-affected');
   });
@@ -125,17 +144,23 @@ describe('matchPackagistRange names the whole contiguous run', () => {
     ['a part under an open end', '2.5', '>=1.0|>=2.0,<3', '>=1.0', null],
     ['single versions', '1.2.3', '=1.2.3|=1.2.5', '=1.2.3', null],
     ['everything', '1.0', '*', '*', null],
-    ['a short hyphen end', '3.7.1', '3.6 - 3.7', '>=3.6 <3.8', '3.8'],
+    ['a short hyphen end', '3.7.1', '3.6 - 3.7', '>=3.6 <3.8', null],
     ['a full hyphen end', '14.1', 'v14.0.0 - v14.3.2', '>=14.0.0 <=14.3.2', null],
     ['a wildcard part', '11.5', '11.x|>=12,<12.4', '>=11 <12.4', '12.4'],
-    ['a carry in the next version', '1.9.5', '1.9.x', '>=1.9 <1.10', '1.10'],
-    ['a carry into a new digit', '19.1', '19.x', '>=19 <20', '20'],
-    ['a carry past all digits', '9.1', '9.x', '>=9 <10', '10'],
+    ['a carry in the next version', '1.9.5', '1.9.x', '>=1.9 <1.10', null],
+    ['a carry into a new digit', '19.1', '19.x', '>=19 <20', null],
+    ['a carry past all digits', '9.1', '9.x', '>=9 <10', null],
     ['a flag', '1.0', '<2.0.0@beta', '<2.0.0-beta', '2.0.0-beta'],
     ['@stable is not shown', '1.0', '<2.0.0@stable', '<2.0.0', '2.0.0'],
     ['an end with <= and a flag in another case', '1.0', '<=2.0.0@Beta', '<=2.0.0-Beta', null],
     ['v and build metadata left out', '1.5', '>=v1.0.0+b1,<v2.0.0', '>=1.0.0 <2.0.0', '2.0.0'],
     ['an end that another part affects', '1.0.0', '<2.0.0|=2.0.0', '<2.0.0', null],
+    ['an end that is no version', '1.0', '<1.0.1-p1@alpha', '<1.0.1-p1-alpha', null],
+    ['a wildcard alone', '11.5', '11.x', '>=11 <12', null],
+    ['a written end after a computed one', '11.5', '11.x|<12', '<12', '12'],
+    ['a written end before a computed one', '11.5', '<12|11.x', '<12', '12'],
+    ['a computed AND a written end', '11.5', '11.x,<12', '>=11 <12', '12'],
+    ['a written AND a computed end', '11.5', '<12,11.x', '>=11 <12', '12'],
   ])('%s', (_, version, text, vulnerableRange, fixedVersion) => {
     expect(matchPackagistRange(version, text)).toEqual({
       status: 'affected',
@@ -170,28 +195,41 @@ describe('matchPackagistRange answers unreadable', () => {
     ['a version ending in - before a comma', '>=1.0-, <2.0'],
     ['one bad part beside a matching one', '>=1.0|abc'],
     ['one bad part beside a part that does not match', '<1.0|abc'],
+    ['a non-breaking space', '\u00a01.0'],
   ])('a text with %s', (_, text) => {
-    expect(matchPackagistRange('1.5', text)).toEqual({ status: 'unreadable' });
+    expect(matchPackagistRange('1.5', text)).toEqual({ status: 'unreadable', what: 'range' });
   });
 
   it.each(['', 'dev-main', '1.x-dev', '1.0.0.0.0'])('an installed version "%s"', (version) => {
-    expect(matchPackagistRange(version, '*')).toEqual({ status: 'unreadable' });
+    expect(matchPackagistRange(version, '*')).toEqual({ status: 'unreadable', what: 'version' });
+  });
+
+  const longVersion = '1'.repeat(MAX_VERSION_CHARS + 1);
+  const longText = '*'.padStart(4097, ' ');
+
+  it.each<[string, string, string]>([
+    ['neither is read', 'dev-main', '^1.0'],
+    ['a long version and an unread text', longVersion, '^1.0'],
+    ['an unread version and a long text', 'dev-main', longText],
+    ['both too long', longVersion, longText],
+  ])('%s: the range is named', (_, version, text) => {
+    expect(matchPackagistRange(version, text)).toEqual({ status: 'unreadable', what: 'range' });
   });
 
   it.each<[number, string]>([
     [MAX_VERSION_CHARS, 'affected'],
-    [MAX_VERSION_CHARS + 1, 'unreadable'],
+    [MAX_VERSION_CHARS + 1, 'version'],
   ])('an installed version of %i characters: %s', (length, expected) => {
-    expect(status('1.0.0-p'.padEnd(length, '1'), '*')).toBe(expected);
+    expect(outcome('1.0.0-p'.padEnd(length, '1'), '*')).toBe(expected);
   });
 
   it.each<[number, string]>([
     // The longest text of the advisory API has 1,050 characters.
     [1050, 'affected'],
     [4096, 'affected'],
-    [4097, 'unreadable'],
+    [4097, 'range'],
   ])('a text of %i characters: %s', (length, expected) => {
-    expect(status('1.0', '<2.0'.padStart(length, ' '))).toBe(expected);
+    expect(outcome('1.0', '<2.0'.padStart(length, ' '))).toBe(expected);
   });
 });
 
