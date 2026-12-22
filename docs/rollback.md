@@ -8,6 +8,8 @@ The deploy hook in `.relay.yml` applies the schema in `post_update`: it runs `do
 
 So after a rollback the instance runs the old release against the new schema. That state is only healthy when the old code works with the new schema.
 
+A self-hosted instance goes back by hand, and not with `make prod`, which would run the schema step of the older checkout: see "Going back to an older release" in [Self-hosting](configuration.md#self-hosting).
+
 ## Expand and contract for `prisma/schema.prisma`
 
 Make every schema change safe for the release before it, and remove things only in a later release.

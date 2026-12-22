@@ -26,7 +26,9 @@ DC_PROD = docker compose -f docker-compose.yml
 # for the rare case you mean it: `make prod FORCE=1`; a FORCE in the shell environment is
 # ignored. The same variable is passed on to backup.sh and restore.sh. Recovery after a make
 # prod on the hosted host: docker compose -f docker-compose.traefik.yml up -d
-# With FORCE, make prod also runs its schema step against the database of that stack.
+# With FORCE, make prod also runs its schema step against the database of that stack, and before
+# that recreates db off its db-internal network: the public app loses its database even when the
+# schema change is refused. The recovery command above restores it.
 GUARD_PROD = scripts/check-running-stack.sh --other-prod docker-compose.traefik.yml docker-compose.yml
 ifeq ($(origin FORCE),command line)
 ifneq ($(filter 1 yes,$(FORCE)),)
