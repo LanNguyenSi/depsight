@@ -347,7 +347,7 @@ The app needs outbound HTTPS to these hosts:
 
 - GitHub REST API (`api.github.com`): repository and CI sync, Dependabot alerts, manifests, PR comments, and the hook ranges of the PR scan webhook (`api.github.com/meta`).
 - OSV (`api.osv.dev`): the second CVE channel.
-- Packagist security advisories (`packagist.org`): the third CVE source, asked about PHP packages only. It receives package names and a generic client name, no credential and nothing about the repository or its owner.
+- Packagist security advisories (`packagist.org`): the third CVE source, asked about PHP packages only. It receives a generic client name and the package names, no credential and nothing else about the repository or its owner. All names the scan collects go to OSV and, for PHP, to Packagist, those of private packages (also the ones a lockfile records) included.
 - Package registries for dependency age: `registry.npmjs.org`, `pypi.org`, `proxy.golang.org`, `crates.io`, `repo.packagist.org`, `search.maven.org`.
 - Package registries for license detection: `registry.npmjs.org`, `pypi.org`, `repo.packagist.org`, `crates.io`, `repo1.maven.org`.
 - Each user-configured outgoing webhook and Slack URL.

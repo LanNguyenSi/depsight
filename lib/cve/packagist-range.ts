@@ -16,7 +16,7 @@ import { MAX_VERSION_CHARS } from '@/lib/scan/work-budget';
  * distinct texts the Packagist advisory API sends is 1,050 characters, which is
  * over `MAX_CONSTRAINT_CHARS` (1,024), so these texts have a limit of their own.
  */
-const MAX_AFFECTED_VERSIONS_CHARS = 4096;
+export const MAX_AFFECTED_VERSIONS_CHARS = 4096;
 
 export type PackagistRangeMatch =
   | {
@@ -37,7 +37,7 @@ export type PackagistRangeMatch =
   | { status: 'unreadable'; what: 'range' | 'version' };
 
 /** The parts of a normalised version: digit strings and suffix words. */
-type Version = string[];
+export type Version = string[];
 
 interface End {
   version: Version;
@@ -49,7 +49,7 @@ interface End {
 }
 
 /** A null end is unbounded. */
-interface Range {
+export interface Range {
   lower: End | null;
   upper: End | null;
 }
@@ -301,6 +301,8 @@ function parseRanges(affectedVersions: string): Range[] | null {
     for (const term of terms) {
       const next = parseTerm(term);
       if (!next) return null;
+      // An end is shown as written: one longer than any version is not read.
+      if ([next.lower, next.upper].some((end) => end && end.text.length > MAX_VERSION_CHARS)) return null;
       range = {
         lower: narrower(range.lower, next.lower, 1),
         upper: narrower(range.upper, next.upper, -1),
@@ -374,16 +376,26 @@ function fixedVersionOf({ upper }: Range, runs: Range[]): string | null {
   return release && !runs.some((run) => contains(run, release)) ? upper.text : null;
 }
 
-export function matchPackagistRange(
-  version: string,
-  affectedVersions: string,
-): PackagistRangeMatch {
-  const installed = version.length > MAX_VERSION_CHARS ? null : normalize(version);
-  const ranges =
-    affectedVersions.length > MAX_AFFECTED_VERSIONS_CHARS ? null : parseRanges(affectedVersions);
-  if (!ranges) return { status: 'unreadable', what: 'range' };
-  if (!installed) return { status: 'unreadable', what: 'version' };
-  const runs = joinRanges(ranges);
+/** An installed version as a range is matched against it; null when it is not read. */
+export function parseInstalledVersion(version: string): Version | null {
+  return version.length > MAX_VERSION_CHARS ? null : normalize(version);
+}
+
+/**
+ * An `affectedVersions` text as its contiguous runs; null when it is not read.
+ * Parsed once, it is matched against any number of installed versions.
+ */
+export function parsePackagistRange(affectedVersions: string): Range[] | null {
+  if (affectedVersions.length > MAX_AFFECTED_VERSIONS_CHARS) return null;
+  const ranges = parseRanges(affectedVersions);
+  return ranges && joinRanges(ranges);
+}
+
+/** Where `installed` lies in the runs of a parsed range. */
+export function matchParsedRange(
+  installed: Version,
+  runs: Range[],
+): Exclude<PackagistRangeMatch, { status: 'unreadable' }> {
   const run = runs.find((candidate) => contains(candidate, installed));
   if (!run) return { status: 'not-affected' };
   return {
@@ -391,4 +403,15 @@ export function matchPackagistRange(
     vulnerableRange: rangeText(run),
     fixedVersion: fixedVersionOf(run, runs),
   };
+}
+
+export function matchPackagistRange(
+  version: string,
+  affectedVersions: string,
+): PackagistRangeMatch {
+  const installed = parseInstalledVersion(version);
+  const runs = parsePackagistRange(affectedVersions);
+  if (!runs) return { status: 'unreadable', what: 'range' };
+  if (!installed) return { status: 'unreadable', what: 'version' };
+  return matchParsedRange(installed, runs);
 }

@@ -10,8 +10,8 @@ function keyName({ ecosystem, packageName }: GitHubAdvisory): string {
 }
 
 /** The (identifier, packageName) pairs a finding stands for. */
-function keysOf(advisory: GitHubAdvisory, otherGhsaIds: string[] = []): string[] {
-  const ids = [advisory.ghsaId, ...otherGhsaIds, ...(advisory.cveId ? [advisory.cveId] : [])];
+function keysOf(advisory: GitHubAdvisory): string[] {
+  const ids = [advisory.ghsaId, ...(advisory.cveId ? [advisory.cveId] : [])];
   return ids.map((id) => `${id} ${keyName(advisory)}`);
 }
 
@@ -30,9 +30,11 @@ const ghsaRank = (advisory: GitHubAdvisory) => (advisory.ghsaId.startsWith('GHSA
  *   a previously-kept OSV advisory.
  * - GHSA-bearing OSV advisories are processed first so the canonical record
  *   wins over alias twins (e.g. PYSEC-/GO-/RUSTSEC- with the same CVE and package).
- * - Packagist advisories come last, under any of their GHSA ids or their CVE.
- *   Among them GHSA-bearing ones come first, then the more severe, so that two
- *   records that share an id keep the higher rating.
+ * - Packagist advisories come last and are dropped where Dependabot or OSV hold
+ *   their one GHSA id or their CVE for the package.
+ * - Two Packagist records are one row only when they share the Packagist id or
+ *   the CVE. Where they share the GHSA id alone, both stay: the more severe one
+ *   keeps it, the other one is stored under its Packagist id.
  * - Composer package names match without regard to letter case.
  */
 export function mergeCveAdvisories(
@@ -54,25 +56,44 @@ export function mergeCveAdvisories(
 
   // Sort OSV so GHSA-bearing records come first (canonical record wins over alias twin)
   const sortedOsv = [...osv].sort((a, b) => ghsaRank(a) - ghsaRank(b));
-  const sortedPackagist = [...packagist].sort(
-    (a, b) =>
-      ghsaRank(a.advisory) - ghsaRank(b.advisory) ||
-      SEVERITY_ORDER.indexOf(a.advisory.severity) - SEVERITY_ORDER.indexOf(b.advisory.severity),
-  );
 
   const kept: GitHubAdvisory[] = [];
-  for (const { advisory, otherGhsaIds } of [
-    ...sortedOsv.map((advisory) => ({ advisory, otherGhsaIds: [] })),
-    ...sortedPackagist,
-  ]) {
-    const candidateKeys = keysOf(advisory, otherGhsaIds);
+  for (const advisory of sortedOsv) {
+    const candidateKeys = keysOf(advisory);
 
-    // Skip if any candidate key is already covered (duplicates an earlier source or a kept row)
+    // Skip if any candidate key is already covered (duplicates a dependabot entry or earlier OSV entry)
     if (candidateKeys.some((k) => covered.has(k))) continue;
 
     // Keep this advisory and mark all its candidate keys as covered so alias twins are skipped
     kept.push(advisory);
     for (const k of candidateKeys) covered.add(k);
+  }
+
+  // The Packagist id decides between records of one rating, so that a later
+  // scan stores each under the same id.
+  const sortedPackagist = [...packagist].sort(
+    (a, b) =>
+      ghsaRank(a.advisory) - ghsaRank(b.advisory) ||
+      SEVERITY_ORDER.indexOf(a.advisory.severity) - SEVERITY_ORDER.indexOf(b.advisory.severity) ||
+      a.advisoryId.localeCompare(b.advisoryId),
+  );
+  // The Packagist ids and CVEs of the Packagist rows kept so far
+  const records = new Set<string>();
+  // The ids rows are stored under: the table holds one row per id and package
+  const stored = new Set<string>(covered);
+  for (const { advisory, advisoryId } of sortedPackagist) {
+    if (keysOf(advisory).some((k) => covered.has(k))) continue;
+
+    const name = keyName(advisory);
+    const identity = [advisoryId, ...(advisory.cveId ? [advisory.cveId] : [])].map((id) => `${id} ${name}`);
+    if (identity.some((k) => records.has(k))) continue;
+
+    const ghsaId = [advisory.ghsaId, advisoryId].find((id) => !stored.has(`${id} ${name}`));
+    if (ghsaId === undefined) continue;
+
+    kept.push({ ...advisory, ghsaId });
+    for (const k of identity) records.add(k);
+    stored.add(`${ghsaId} ${name}`);
   }
 
   return [...uniqueDependabot, ...kept];
