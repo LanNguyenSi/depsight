@@ -394,3 +394,46 @@ describe('Prisma CLI version', () => {
     }
   });
 });
+
+// A base image changes through a reviewed commit, so every image the shipped files pull carries the
+// digest of its multi-arch index. The form is pinned here, never the value: digest updates have to
+// stay green without a hand edit.
+describe('external base images are pinned by digest', () => {
+  const DOCKERFILES = ['Dockerfile', 'Dockerfile.dev'];
+  const FILES = [...DOCKERFILES, HOSTED_FILE, SELF_HOSTED_FILE, 'docker-compose.dev.yml'];
+
+  /** The images a file pulls: `image:` lines, or `FROM` lines that do not name an earlier stage. */
+  const externalImages = (file: string): string[] => {
+    const text = read(file);
+    if (!DOCKERFILES.includes(file)) {
+      return [...text.matchAll(/^[ \t]*image:[ \t]*["']?([^\s"'#]+)/gm)].map((m) => m[1]);
+    }
+    const stages = new Set<string>();
+    const images: string[] = [];
+    for (const [, rest] of text.matchAll(/^[ \t]*FROM[ \t]+(.+)$/gim)) {
+      const [image, as, name] = rest.trim().split(/\s+/).filter((word) => !word.startsWith('--'));
+      if (!stages.has(image.toLowerCase())) images.push(image);
+      if (as?.toLowerCase() === 'as') stages.add(name.toLowerCase());
+    }
+    return images;
+  };
+
+  it.each(FILES)('%s names every external image as name:tag@sha256:<64 hex>', (file) => {
+    const images = externalImages(file);
+    expect(images.length, `${file} pulls an image`).toBeGreaterThan(0);
+    for (const image of images) {
+      expect(image, file).toMatch(/^[^@\s]+:[^@:/\s]+@sha256:[0-9a-f]{64}$/);
+    }
+  });
+
+  it('one tag has one digest across all of these files', () => {
+    const digests = new Map<string, Set<string>>();
+    for (const image of FILES.flatMap(externalImages)) {
+      const [tagged, digest = ''] = image.split('@');
+      digests.set(tagged, (digests.get(tagged) ?? new Set()).add(digest));
+    }
+    for (const [tagged, found] of digests) {
+      expect([...found], tagged).toHaveLength(1);
+    }
+  });
+});

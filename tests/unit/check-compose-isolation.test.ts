@@ -348,10 +348,7 @@ describeIfCompose('check-compose-isolation guard', () => {
               '      - "127.0.0.1:5432:5432"\n',
               '      - "5432:5432"\n      - "192.0.2.1:5433:5432"\n      - "[::1]:5434:5432"\n',
             ),
-            replaceFirst(
-              '    image: postgres:16-alpine\n',
-              '    image: postgres:16-alpine\n    network_mode: bridge\n',
-            ),
+            replaceFirst('\n  db:\n', '\n  db:\n    network_mode: bridge\n'),
             replaceFirst(
               'POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (an existing database keeps its current password, depsight if you never changed it)}\n',
               'POSTGRES_PASSWORD: hunter2\n',
