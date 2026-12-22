@@ -166,7 +166,8 @@ function findingOf(record: AdvisoryRecord, installed: InstalledPackage[]): Packa
 function readAnswer(body: string): Array<[string, unknown]> | null {
   let advisories: unknown;
   try {
-    advisories = (JSON.parse(body) as { advisories?: unknown } | null)?.advisories;
+    // The JSON text `null` throws here too.
+    advisories = (JSON.parse(body) as { advisories?: unknown }).advisories;
   } catch {
     return null;
   }

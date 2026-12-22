@@ -573,6 +573,7 @@ describe('Packagist source', () => {
     sources: [{ name: 'GitHub', remoteId: 'GHSA-safe-safe-safe' }],
     remoteId: 'x',
   });
+  const OTHER = record({ advisoryId: 'PKSA-oooo-oooo-oooo', cve: null, sources: [], remoteId: 'x' });
   const answer = (advisories: unknown) => jsonResponse({ advisories });
 
   const ROW = {
@@ -611,6 +612,7 @@ describe('Packagist source', () => {
   const reasonOf = () => store.scans[0].degradedReason;
 
   it('a range that holds the locked version becomes an advisory, when OSV has no hit', async () => {
+    const deadline = vi.spyOn(AbortSignal, 'timeout');
     const fetchMock = await scan({ packagist: answer({ 'acme/lib': [record()] }) });
 
     expect(store.advisories).toEqual([ROW]);
@@ -627,6 +629,8 @@ describe('Packagist source', () => {
       signal: expect.any(AbortSignal),
     });
     expect(Object.keys(calls[0][1]!.headers!)).toEqual(['Accept', 'User-Agent']);
+    // The one deadline of this scan's fetches: OSV sets its own without it.
+    expect(deadline.mock.calls).toEqual([[30_000]]);
   });
 
   const NPM_AND_PHP = repoOf({
@@ -662,7 +666,7 @@ describe('Packagist source', () => {
     expectSuccess('cve');
   });
 
-  it('a Dependabot alert and an OSV hit for the same advisories are not added again', async () => {
+  it('beside a Dependabot alert and an OSV hit only the advisory neither reports is added', async () => {
     seedHealthyAtT1();
     setGitHub({
       ...PHP_REPO,
@@ -676,7 +680,7 @@ describe('Packagist source', () => {
     setFetch({
       querybatch: jsonResponse({ results: [{ vulns: [{ id: 'GHSA-osv' }] }] }),
       vulnDetail: jsonResponse({ id: 'GHSA-osv', aliases: ['CVE-2024-2000'] }),
-      packagist: answer({ 'acme/lib': [record(), SOUND] }),
+      packagist: answer({ 'acme/lib': [record(), SOUND, OTHER] }),
     });
 
     await runners.cve();
@@ -684,6 +688,7 @@ describe('Packagist source', () => {
     expect(store.advisories.map((row) => [row.source, row.ghsaId])).toEqual([
       ['dependabot', 'GHSA-repo-repo-repo'],
       ['osv', 'GHSA-osv'],
+      ['packagist', 'PKSA-oooo-oooo-oooo'],
     ]);
     expectSuccess('cve');
   });
