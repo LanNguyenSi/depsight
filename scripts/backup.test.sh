@@ -779,5 +779,252 @@ else
   echo "SKIP: (r) make is not installed"
 fi
 
+# ---- --check mode: it reads BACKUP_DIR only, so it must never reach docker, never
+# write, delete, rotate or create anything, and it must work while the stack is down.
+# run_check <dir> [VAR=value ...]; sets rc, out_text
+run_check() {
+  local dir="$1"; shift
+  : > "$FAKE_DOCKER_LOG"
+  rc=0
+  out_text="$(env PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$dir" BACKUP_COMPOSE_FILE="$COMPOSE_FILE" "$@" "$BACKUP_SCRIPT" --check 2>&1)" || rc=$?
+}
+used_docker() { [ -s "$FAKE_DOCKER_LOG" ]; }
+# touch_age <file> <hours>: mtime to now minus that many hours (negative for a time in
+# the future). GNU and BSD date spell the epoch argument differently; both forms are tried.
+touch_age() {
+  local ts
+  ts="$(date -r "$(( $(date +%s) - $2 * 3600 ))" +%Y%m%d%H%M.%S 2>/dev/null || date -d "@$(( $(date +%s) - $2 * 3600 ))" +%Y%m%d%H%M.%S)"
+  touch -t "$ts" "$1"
+}
+# dump_age <dir> <name> <hours ago>: a valid dump published at that age
+dump_age() { valid_dump_body > "$1/$2"; touch_age "$1/$2" "$3"; }
+
+# (s1) a fresh valid newest dump passes: exit 0 naming the file and its age, no docker
+# call, and the directory is left exactly as it was (older dump and temp file kept)
+{
+  d="$WORKDIR/s1"; mkdir -p "$d"
+  dump_age "$d" depsight-20200101_000000.sql 100
+  valid_dump_body > "$d/depsight-20300101_000000.sql"
+  : > "$d/.depsight-20300101_000000.1.sql.tmp"
+  before="$(find "$d" -maxdepth 1 | sort)"
+  run_check "$d"
+  after="$(find "$d" -maxdepth 1 | sort)"
+  if [ "$rc" -eq 0 ] && ! used_docker && [ "$before" = "$after" ] \
+    && grep -qF "$d/depsight-20300101_000000.sql" <<< "$out_text" \
+    && grep -qE 'is [0-9]+ h [0-9]+ min old, within the limit of 26 h' <<< "$out_text" \
+    && [ "$(count_sql "$d")" = 2 ] && [ "$(count_tmp "$d")" = 1 ]; then
+    pass "(s1) --check: fresh newest dump passes with its name and age, no docker call, directory untouched"
+  else
+    fail "(s1) --check fresh dump: rc=$rc docker=$( used_docker && echo yes || echo no) changed=$([ "$before" = "$after" ] && echo no || echo yes) out=$out_text"
+  fi
+}
+
+# (s2) no dump to check: an empty directory, and a directory that holds only a fresh
+# hidden temp file (a temp file is not a dump): exit 4 each, with its own reason
+{
+  d="$WORKDIR/s2a"; mkdir -p "$d"
+  run_check "$d"; r1=$rc; o1="$out_text"
+  d2="$WORKDIR/s2b"; mkdir -p "$d2"
+  : > "$d2/.depsight-20300101_000000.1.sql.tmp"
+  run_check "$d2"; r2=$rc; o2="$out_text"
+  if [ "$r1" = 4 ] && grep -qF "no dump: no depsight-*.sql file in $d" <<< "$o1" \
+    && [ "$r2" = 4 ] && grep -qF "no dump: no depsight-*.sql file in $d2" <<< "$o2" && ! used_docker; then
+    pass "(s2) --check: no dump in the directory (empty, or only a hidden temp file) -> exit 4 with the reason"
+  else
+    fail "(s2) --check no dump: $r1/$r2 [$o1] [$o2]"
+  fi
+}
+
+# (s3) BACKUP_DIR does not exist: exit 4 naming it, and the check does not create it
+{
+  d="$WORKDIR/s3"
+  run_check "$d"
+  if [ "$rc" -eq 4 ] && grep -qF "no dump: BACKUP_DIR $d does not exist" <<< "$out_text" \
+    && [ ! -e "$d" ] && ! used_docker; then
+    pass "(s3) --check: missing BACKUP_DIR -> exit 4 with the reason, the directory is not created"
+  else
+    fail "(s3) --check missing dir: rc=$rc exists=$([ -e "$d" ] && echo yes || echo no) out=$out_text"
+  fi
+}
+
+# (s4) the newest dump is older than the limit: exit 4 naming file, age and limit, and
+# the same dump passes when BACKUP_MAX_AGE_HOURS allows that age (the limit is configurable)
+{
+  d="$WORKDIR/s4"; mkdir -p "$d"
+  dump_age "$d" depsight-20300101_000000.sql 30
+  run_check "$d"; r1=$rc; o1="$out_text"
+  run_check "$d" BACKUP_MAX_AGE_HOURS=31; r2=$rc; o2="$out_text"
+  if [ "$r1" = 4 ] && grep -qF "too old: newest dump $d/depsight-20300101_000000.sql is " <<< "$o1" \
+    && grep -qF "old, over the limit of 26 h (BACKUP_MAX_AGE_HOURS)" <<< "$o1" \
+    && [ "$r2" = 0 ] && grep -qF "within the limit of 31 h" <<< "$o2" && ! used_docker; then
+    pass "(s4) --check: newest dump older than the limit -> exit 4; the same dump passes with a higher BACKUP_MAX_AGE_HOURS"
+  else
+    fail "(s4) --check too old: $r1/$r2 [$o1] [$o2]"
+  fi
+}
+
+# (s5) a daily job passes the default: a dump 25 h old is within the default 26 h, a
+# dump 27 h old is not (the margin either side of a daily cadence)
+{
+  d="$WORKDIR/s5"; mkdir -p "$d"
+  dump_age "$d" depsight-20300101_000000.sql 25
+  run_check "$d"; r1=$rc
+  touch_age "$d/depsight-20300101_000000.sql" 27
+  run_check "$d"; r2=$rc
+  if [ "$r1" = 0 ] && [ "$r2" = 4 ] && grep -qF "over the limit of 26 h" <<< "$out_text"; then
+    pass "(s5) --check: default 26 h passes a 25 h old dump and refuses a 27 h old one"
+  else
+    fail "(s5) --check default limit: $r1/$r2 $out_text"
+  fi
+}
+
+# (s6) the newest file decides alone: a truncated newest dump is refused (exit 4, its own
+# reason) beside a valid older dump, in all three shapes the dump validation refuses:
+# below the size floor, without the marker, with the marker only inside a data row
+{
+  got=""
+  for kind in tiny no_marker marker_in_row; do
+    d="$WORKDIR/s6_$kind"; mkdir -p "$d"
+    valid_dump_body > "$d/depsight-20200101_000000.sql"
+    touch_age "$d/depsight-20200101_000000.sql" 2
+    newest="$d/depsight-20300101_000000.sql"
+    case "$kind" in
+      tiny) head -c 300 "$WORKDIR/valid_dump.sql" > "$newest" ;;
+      no_marker)
+        { printf -- '-- PostgreSQL database dump\n'
+          for i in $(seq 1 80); do printf -- 'INSERT INTO t VALUES (%d);\n' "$i"; done; } > "$newest" ;;
+      marker_in_row)
+        { printf -- '-- PostgreSQL database dump\n'
+          for i in $(seq 1 80); do printf -- 'INSERT INTO t VALUES (%d);\n' "$i"; done
+          printf -- 'x -- PostgreSQL database dump complete\n'; } > "$newest" ;;
+    esac
+    case "$kind" in
+      tiny) reason="is 300 bytes, below the 1024-byte floor" ;;
+      *) reason="has no '-- PostgreSQL database dump complete' line" ;;
+    esac
+    run_check "$d"
+    grep -qF "truncated: newest dump $newest $reason" <<< "$out_text" && ok=ok || ok=wrongreason
+    got="$got$kind:$rc/$ok;"
+  done
+  if [ "$got" = "tiny:4/ok;no_marker:4/ok;marker_in_row:4/ok;" ] && ! used_docker; then
+    pass "(s6) --check: a truncated newest dump is refused (exit 4) although an older dump is valid: size floor, missing marker, marker inside a row"
+  else
+    fail "(s6) --check truncated newest: $got"
+  fi
+}
+
+# (s7) a modification time in the future counts as fresh (decided on purpose)
+{
+  d="$WORKDIR/s7"; mkdir -p "$d"
+  valid_dump_body > "$d/depsight-20300101_000000.sql"
+  touch_age "$d/depsight-20300101_000000.sql" -100
+  run_check "$d"
+  if [ "$rc" -eq 0 ] && grep -qF "within the limit of 26 h" <<< "$out_text" && ! used_docker; then
+    pass "(s7) --check: a dump with a modification time in the future counts as fresh"
+  else
+    fail "(s7) --check future mtime: rc=$rc $out_text"
+  fi
+}
+
+# (s8) BACKUP_MAX_AGE_HOURS values, each its own row: zero, negative, a fraction, a word,
+# over 876000 and more than 6 digits are refused with exit 2 like KEEP_DAYS (in the check
+# and in the dump run, before any docker call); 1, 26 and 876000 are used as given
+{
+  d="$WORKDIR/s8"; mkdir -p "$d"
+  valid_dump_body > "$d/depsight-20300101_000000.sql"
+  got=""
+  for spec in "0:2" "-1:2" "1.5:2" "abc:2" "876001:2" "0000000000:2" "1:0" "26:0" "876000:0"; do
+    v="${spec%:*}"; want="${spec##*:}"
+    run_check "$d" BACKUP_MAX_AGE_HOURS="$v"
+    [ "$rc" = "$want" ] || got="$got$v:wrong$rc(want$want);"
+  done
+  rc_dump=0
+  env PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" BACKUP_COMPOSE_FILE="$COMPOSE_FILE" BACKUP_MAX_AGE_HOURS=abc \
+    "$BACKUP_SCRIPT" >/dev/null 2>&1 || rc_dump=$?
+  if [ -z "$got" ] && [ "$rc_dump" = 2 ] && ! grep -q pg_dump "$FAKE_DOCKER_LOG" && [ "$(count_sql "$d")" = 1 ]; then
+    pass "(s8) --check: BACKUP_MAX_AGE_HOURS 0, -1, 1.5, abc, 876001 and 10 digits are refused with exit 2 (also for the dump run, before docker); 1, 26 and 876000 are accepted"
+  else
+    fail "(s8) --check hours table: [$got] dump_run=$rc_dump dumps=$(count_sql "$d")"
+  fi
+}
+
+# (s8b) a leading zero is read as decimal, never as octal and never as the arithmetic
+# error bash makes of a bare 08: 08 h lets a 7 h old dump pass and refuses a 9 h old one;
+# an empty value is the same as unset, so the default 26 applies
+{
+  d="$WORKDIR/s8b"; mkdir -p "$d"
+  dump_age "$d" depsight-20300101_000000.sql 7
+  run_check "$d" BACKUP_MAX_AGE_HOURS=08; r1=$rc; o1="$out_text"
+  touch_age "$d/depsight-20300101_000000.sql" 9
+  run_check "$d" BACKUP_MAX_AGE_HOURS=08; r2=$rc; o2="$out_text"
+  run_check "$d" BACKUP_MAX_AGE_HOURS=; r3=$rc; o3="$out_text"
+  touch_age "$d/depsight-20300101_000000.sql" 30
+  run_check "$d" BACKUP_MAX_AGE_HOURS=; r4=$rc
+  if [ "$r1" = 0 ] && grep -qF "within the limit of 8 h" <<< "$o1" \
+    && [ "$r2" = 4 ] && grep -qF "over the limit of 8 h" <<< "$o2" \
+    && [ "$r3" = 0 ] && grep -qF "within the limit of 26 h" <<< "$o3" && [ "$r4" = 4 ]; then
+    pass "(s8b) --check: BACKUP_MAX_AGE_HOURS 08 is 8 hours (decimal, not octal, not an error); an empty value is the default 26"
+  else
+    fail "(s8b) --check leading zero: $r1/$r2/$r3/$r4 [$o1] [$o2] [$o3]"
+  fi
+}
+
+# (s9) an unknown argument, and --check with an argument after it: exit 2, no dump taken,
+# the existing dumps left alone
+{
+  d="$WORKDIR/s9"; mkdir -p "$d"
+  valid_dump_body > "$d/depsight-20300101_000000.sql"
+  got=""
+  for spec in "--chekc" "-c" "backups/depsight-x.sql" "--check extra" "--check --check"; do
+    : > "$FAKE_DOCKER_LOG"; rc=0
+    # shellcheck disable=SC2086  # deliberate split: every entry is one or two plain arguments
+    env PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$d" BACKUP_COMPOSE_FILE="$COMPOSE_FILE" "$BACKUP_SCRIPT" $spec \
+      >/dev/null 2>&1 || rc=$?
+    got="$got$rc"
+  done
+  if [ "$got" = 22222 ] && [ "$(count_sql "$d")" = 1 ] && [ "$(count_tmp "$d")" = 0 ] && ! grep -q pg_dump "$FAKE_DOCKER_LOG"; then
+    pass "(s9) --check: an unknown argument, an argument after --check or two --check refuse with exit 2 and take no dump"
+  else
+    fail "(s9) unknown argument: $got dumps=$(count_sql "$d")"
+  fi
+}
+
+# (s10) the check never asks docker: a stack without a running db, a stack created from
+# the other compose file, a failing compose ps and a compose file or hook that does not
+# exist all leave --check at exit 0 (the check needs only BACKUP_DIR)
+{
+  d="$WORKDIR/s10"; mkdir -p "$d"
+  valid_dump_body > "$d/depsight-20300101_000000.sql"
+  run_check "$d" FAKE_RUNNING=app; r1=$rc; a1=0; used_docker && a1=1
+  run_check "$d" FAKE_RUNNING=app FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL"; r2=$rc; a2=0; used_docker && a2=1
+  run_check "$d" FAKE_PS_FAIL=1 FAKE_PSQ_FAIL=1 FAKE_INSPECT_FAIL=1; r3=$rc; a3=0; used_docker && a3=1
+  run_check "$d" BACKUP_COMPOSE_FILE="$WORKDIR/no-such-compose.yml" BACKUP_OFFHOST_HOOK="$WORKDIR/no-such-hook.sh"; r4=$rc
+  if [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ] && [ "$a1$a2$a3" = 000 ]; then
+    pass "(s10) --check: works while the stack is down, for a stack of the other compose file, when compose cannot be asked and without a compose file or hook, and calls no docker command"
+  else
+    fail "(s10) --check no docker: $r1/$r2/$r3/$r4 docker=$a1$a2$a3"
+  fi
+}
+
+# (s11) the check rotates and reaps nothing even when KEEP_FILES and KEEP_DAYS demand it
+{
+  d="$WORKDIR/s11"; mkdir -p "$d"
+  for i in $(seq 1 20); do
+    n="$(printf '%02d' "$i")"
+    echo old > "$d/depsight-202001${n}_000000.sql"
+    touch -t "2020010100$n" "$d/depsight-202001${n}_000000.sql"
+  done
+  valid_dump_body > "$d/depsight-20300101_000000.sql"
+  : > "$d/.depsight-old.1.sql.tmp"; touch -t 202001010000 "$d/.depsight-old.1.sql.tmp"
+  : > "$d/.depsight-new.2.sql.tmp"
+  run_check "$d" KEEP_FILES=1 KEEP_DAYS=1
+  if [ "$rc" -eq 0 ] && [ "$(count_sql "$d")" = 21 ] && [ "$(count_tmp "$d")" = 2 ] \
+    && [ -e "$d/depsight-20200101_000000.sql" ] && [ -e "$d/.depsight-old.1.sql.tmp" ] && ! used_docker; then
+    pass "(s11) --check: writes, deletes and rotates nothing even with KEEP_FILES=1 and KEEP_DAYS=1, and reaps no temp file"
+  else
+    fail "(s11) --check no rotation: rc=$rc sql=$(count_sql "$d") tmp=$(count_tmp "$d")"
+  fi
+}
+
 echo "backup tests: $pass_count passed, $fail_count failed"
 [ "$fail_count" -eq 0 ]

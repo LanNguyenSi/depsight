@@ -12,11 +12,24 @@
 # (non-trivial size and pg_dump's "dump complete" marker) and only then renamed,
 # so a failed run never leaves a truncated or empty depsight-*.sql behind.
 #
-# Usage:   scripts/backup.sh
+# Usage:   scripts/backup.sh [--check]
 # Cron:    17 3 * * * cd /path/to/depsight && scripts/backup.sh >> "$HOME/depsight-backup.log" 2>&1
 #          (the log lives under $HOME: /var/log is not writable for the docker-group
 #          user that runs the job, and a redirect that cannot open its file means the
 #          script never runs at all)
+#
+# --check: monitor mode for a cron or a monitor that must fail when there is no usable
+# recent dump. It reads BACKUP_DIR only and writes, deletes, rotates and creates
+# nothing and calls no docker command, so it works while the stack is down. The newest
+# depsight-*.sql by modification time decides (an older valid dump does not make a
+# truncated or too-old newest one pass; hidden .depsight-*.sql.tmp temp files are not
+# dumps): 0 when it is at most BACKUP_MAX_AGE_HOURS old and passes the same validation
+# a dump passes before it is published (size floor, completion marker as a whole line),
+# exit 4 with the reason on stderr when the directory or a dump is missing, the newest
+# dump is older than the limit, or it is truncated. A modification time in the future
+# counts as fresh. The pre-restore dump restore.sh takes carries the same name, so a
+# restore within the limit makes --check pass: --check answers "is there a usable recent
+# dump", not "did the dump job run" (see docs/configuration.md).
 #
 # Environment (all optional):
 #   BACKUP_COMPOSE_FILE  compose file of the stack (default: <repo>/docker-compose.traefik.yml,
@@ -30,6 +43,11 @@
 #   PG_USER / PG_DB      database user and name (default: depsight / depsight)
 #   KEEP_FILES           keep at most this many dumps (default: 14)
 #   KEEP_DAYS            delete dumps older than this many days (default: 14)
+#   BACKUP_MAX_AGE_HOURS --check only: the newest dump must be at most this many whole
+#                        hours old (default: 26, so a daily job passes with slack).
+#                        Zero, negative or not a whole number is refused (exit 2) like
+#                        KEEP_DAYS; a leading zero is read as decimal, never as octal;
+#                        at most 6 digits and at most 876000 (100 years)
 #   BACKUP_SKIP_ROTATION set to a non-empty value to skip the rotation (scripts/restore.sh
 #                        does this for its pre-restore dump, so that dump can never age
 #                        out the file that is being restored)
@@ -41,15 +59,21 @@
 #                        holds every user's GitHub OAuth token in clear text:
 #                        encrypt it in the hook before it leaves the host.
 #
-# Exit codes:
+# Exit codes (dump run, no argument):
 #   0  dump written and validated (hook, if set, succeeded; rotation done)
 #   1  pg_dump failed or the dump failed validation (nothing published)
-#   2  refused before dumping: bad configuration, BACKUP_DIR inside the checkout but
+#   2  refused before dumping: bad configuration (also an unknown argument and an
+#      unusable BACKUP_MAX_AGE_HOURS), BACKUP_DIR inside the checkout but
 #      outside backups/, compose file missing, the containers of the project
 #      were created from another compose file (scripts/check-running-stack.sh; override
 #      COMPOSE_GUARD_FORCE=1), or the db service is not running
 #   3  dump is published and valid, but the off-host hook failed (rotation is
 #      skipped so a broken off-host copy never pushes older dumps out)
+# Exit codes (--check, its own code 4 for every failed case, each with its reason on
+# stderr; the configuration refusals above stay 2):
+#   0  the newest dump is within BACKUP_MAX_AGE_HOURS and passes the dump validation
+#   4  no dump (BACKUP_DIR missing or no depsight-*.sql in it), the newest dump is
+#      older than the limit, or it is truncated
 set -euo pipefail
 umask 077
 
@@ -61,18 +85,44 @@ PG_USER="${PG_USER:-depsight}"
 PG_DB="${PG_DB:-depsight}"
 KEEP_FILES="${KEEP_FILES:-14}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
+CHECK_HOURS="${BACKUP_MAX_AGE_HOURS:-26}"
 OFFHOST_HOOK="${BACKUP_OFFHOST_HOOK:-}"
 SKIP_ROTATION="${BACKUP_SKIP_ROTATION:-}"
 
 refuse() { echo "backup: $*" >&2; exit 2; }
 
+# One optional argument: --check reads BACKUP_DIR only, nothing else takes one. An
+# unknown argument is refused before anything is read or written, so it takes no dump.
+mode=dump
+case "${1:-}" in
+  '') ;;
+  --check) mode=check ;;
+  *) refuse "unknown argument: $1 (usage: scripts/backup.sh [--check])" ;;
+esac
+if [ "$#" -gt 1 ]; then
+  refuse "unexpected argument: $2 (usage: scripts/backup.sh [--check])"
+fi
+
 case "$KEEP_FILES" in ''|*[!0-9]*) refuse "KEEP_FILES must be a positive integer, got '$KEEP_FILES'" ;; esac
 case "$KEEP_DAYS" in ''|*[!0-9]*) refuse "KEEP_DAYS must be a positive integer, got '$KEEP_DAYS'" ;; esac
 [ "$KEEP_FILES" -ge 1 ] || refuse "KEEP_FILES must be at least 1"
 [ "$KEEP_DAYS" -ge 1 ] || refuse "KEEP_DAYS must be at least 1"
-[ -f "$COMPOSE_FILE" ] || refuse "compose file not found: $COMPOSE_FILE"
-if [ -n "$OFFHOST_HOOK" ] && { [ ! -f "$OFFHOST_HOOK" ] || [ ! -x "$OFFHOST_HOOK" ]; }; then
-  refuse "BACKUP_OFFHOST_HOOK is not an executable file: $OFFHOST_HOOK"
+case "$CHECK_HOURS" in ''|*[!0-9]*) refuse "BACKUP_MAX_AGE_HOURS must be a positive whole number of hours, got '$BACKUP_MAX_AGE_HOURS'" ;; esac
+# 10# forces the decimal reading bash's arithmetic would deny to a bare 08 (it reads
+# that as invalid octal), so a leading zero never becomes octal nor an error. The digit
+# bound comes before the evaluation so an absurdly long digit string cannot overflow
+# the arithmetic that carries the range check.
+[ "${#CHECK_HOURS}" -le 6 ] || refuse "BACKUP_MAX_AGE_HOURS must be at most 876000 (100 years), got '$BACKUP_MAX_AGE_HOURS'"
+CHECK_HOURS=$((10#"$CHECK_HOURS"))
+[ "$CHECK_HOURS" -ge 1 ] || refuse "BACKUP_MAX_AGE_HOURS must be at least 1, got '$BACKUP_MAX_AGE_HOURS'"
+[ "$CHECK_HOURS" -le 876000 ] || refuse "BACKUP_MAX_AGE_HOURS must be at most 876000 (100 years), got '$BACKUP_MAX_AGE_HOURS'"
+# Only the dump run needs a compose file and a hook: --check reads BACKUP_DIR only, so
+# it needs neither and one check line serves both stacks.
+if [ "$mode" = dump ]; then
+  [ -f "$COMPOSE_FILE" ] || refuse "compose file not found: $COMPOSE_FILE"
+  if [ -n "$OFFHOST_HOOK" ] && { [ ! -f "$OFFHOST_HOOK" ] || [ ! -x "$OFFHOST_HOOK" ]; }; then
+    refuse "BACKUP_OFFHOST_HOOK is not an executable file: $OFFHOST_HOOK"
+  fi
 fi
 
 # A dump inside the checkout but outside backups/ would be sent to the docker daemon
@@ -92,6 +142,50 @@ case "$phys_dir/" in
   "$phys_repo/backups/"*) ;;
   "$phys_repo/"*) refuse "BACKUP_DIR $BACKUP_DIR is inside the checkout but not backups/; dumps there would enter docker build contexts (only backups/ is in .dockerignore). Use $phys_repo/backups or a directory outside the checkout" ;;
 esac
+
+# --check: the monitor branch, before the guard, the compose file test and the service
+# list, so it needs no docker at all and runs while the stack is down. It reads
+# BACKUP_DIR only: no mkdir, no temp file, no temp reaping, no rotation, no delete,
+# no write. Every failed case exits 4 with its own reason on stderr.
+if [ "$mode" = check ]; then
+  if [ ! -d "$BACKUP_DIR" ]; then
+    echo "backup --check: no dump: BACKUP_DIR $BACKUP_DIR does not exist" >&2
+    exit 4
+  fi
+  # ls -t orders by modification time and the names are machine-generated (as in the
+  # rotation); the glob never matches the hidden .depsight-*.sql.tmp temp files, and a
+  # missing match leaves newest empty.
+  newest="$( { ls -t "$BACKUP_DIR"/depsight-*.sql 2>/dev/null || true; } | head -n 1 )"
+  if [ -z "$newest" ]; then
+    echo "backup --check: no dump: no depsight-*.sql file in $BACKUP_DIR" >&2
+    exit 4
+  fi
+  # The same two tests that publish a dump: the size floor and the completion marker
+  # as a whole line. The newest file decides alone: a valid older dump does not carry
+  # a truncated newest one.
+  size="$(wc -c < "$newest" | tr -d ' ')"
+  if [ "$size" -lt 1024 ]; then
+    echo "backup --check: truncated: newest dump $newest is $size bytes, below the 1024-byte floor" >&2
+    exit 4
+  fi
+  if ! grep -qx -- '-- PostgreSQL database dump complete' "$newest"; then
+    echo "backup --check: truncated: newest dump $newest has no '-- PostgreSQL database dump complete' line" >&2
+    exit 4
+  fi
+  # The age comes from the modification time: GNU and BSD stat spell the epoch format
+  # differently and there is no portable date -d, so both stat forms are tried. A
+  # modification time in the future counts as fresh on purpose (a clock skew must not
+  # fail a healthy dump; docs/configuration.md states the trade).
+  mtime="$(stat -c %Y "$newest" 2>/dev/null || stat -f %m "$newest")"
+  age_s=$(( $(date +%s) - mtime ))
+  [ "$age_s" -ge 0 ] || age_s=0
+  if [ "$age_s" -ge $((CHECK_HOURS * 3600)) ]; then
+    echo "backup --check: too old: newest dump $newest is $((age_s / 3600)) h $(((age_s % 3600) / 60)) min old, over the limit of $CHECK_HOURS h (BACKUP_MAX_AGE_HOURS)" >&2
+    exit 4
+  fi
+  echo "backup --check: newest dump $newest is $((age_s / 3600)) h $(((age_s % 3600) / 60)) min old, within the limit of $CHECK_HOURS h"
+  exit 0
+fi
 
 DC=(docker compose -f "$COMPOSE_FILE")
 
