@@ -225,6 +225,19 @@ describe('matchPackagistRange answers unreadable', () => {
     expect(outcome('1.0.0-p'.padEnd(length, '1'), '*')).toBe(expected);
   });
 
+  // An end is shown as written, so it has the limit of a version.
+  const end = (length: number) => '2.'.padEnd(length, '1');
+
+  it.each<[string, string, string]>([
+    ['an end as long as a version', `<${end(MAX_VERSION_CHARS)}`, 'affected'],
+    ['a longer end', `<${end(MAX_VERSION_CHARS + 1)}`, 'range'],
+    ['a longer lower end', `>=0.${'1'.repeat(MAX_VERSION_CHARS)}`, 'range'],
+    ['a longer wildcard', `${end(MAX_VERSION_CHARS + 1)}.*`, 'range'],
+    ['a longer hyphen end', `1.0 - ${'2'.repeat(MAX_VERSION_CHARS + 1)}`, 'range'],
+  ])('%s: %s', (_, text, expected) => {
+    expect(outcome('1.0', text)).toBe(expected);
+  });
+
   it.each<[number, string]>([
     // The longest text of the advisory API has 1,050 characters.
     [1050, 'affected'],

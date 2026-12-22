@@ -3,7 +3,7 @@ type: invariant
 title: "Severity signals: three separate paths, not one gate"
 description: a CVE finding reaches a person or a webhook through three separate notification paths (the cve.critical/cve.high webhook events, Slack, and the scan.completed webhook); the scanner hands every saved advisory to notifyForScan and each channel applies its own threshold with the shared SEVERITY_RANK (lib/severity.ts); the webhook events keep a fixed CRITICAL/HIGH floor, Slack follows SlackConfig.minSeverity (CRITICAL, HIGH, MEDIUM or LOW), and scan.completed has no severity filter of its own, so a MEDIUM finding reaches scan.completed subscribers as a policy violation when an enabled CVE_MIN_SEVERITY policy at MEDIUM or below exists.
 tags: [severity, cve, notifications, policy]
-timestamp: 2026-12-21T06:23:15Z
+timestamp: 2026-12-22T17:36:42Z
 sources:
   - lib/policy/engine.ts
   - lib/alerts/notifier.ts
@@ -27,7 +27,7 @@ The MCP server carries a separate ranking (`severityRank` in `mcp/src/tools/cves
 
 ## The scanner passes every severity on; each channel filters for itself
 
-`lib/cve/scanner.ts:154-156#"where: { scanId: scan.id },"` loads all of the just-saved advisories for the scan, with no severity filter, and hands them to `notifyForScan` (`lib/cve/scanner.ts:157-161#"(err) => console.error('Notification error:', err),"`) whenever the scan has at least one. The thresholds live in `notifyForScan` (`lib/alerts/notifier.ts:201-280#"await deliverSlack(userId, slack.webhookUrl,"`), one per channel.
+`lib/cve/scanner.ts:158-160#"where: { scanId: scan.id },"` loads all of the just-saved advisories for the scan, with no severity filter, and hands them to `notifyForScan` (`lib/cve/scanner.ts:161-165#"(err) => console.error('Notification error:', err),"`) whenever the scan has at least one. The thresholds live in `notifyForScan` (`lib/alerts/notifier.ts:201-280#"await deliverSlack(userId, slack.webhookUrl,"`), one per channel.
 
 The webhook events keep a fixed floor. Only advisories ranked `HIGH` or above are kept for them (`lib/alerts/notifier.ts:213-215#"(a) => severityValue(a.severity) >= SEVERITY_RANK.HIGH,"`), the event is `cve.critical` when any of those is `CRITICAL` and `cve.high` otherwise (`lib/alerts/notifier.ts:217-218#"webhookMax >= SEVERITY_RANK.CRITICAL ? 'cve.critical' :"`), and a scan with no `HIGH`-or-above advisory delivers no webhook at all (`lib/alerts/notifier.ts:242-257#".map((wh) => deliverWebhook(userId, wh.url, wh.secret, payload)),"`). A webhook payload therefore never lists a `MEDIUM` or `LOW` advisory, even in a scan that also has a `CRITICAL` one, and no webhook subscribes to a severity below `HIGH`.
 
@@ -35,7 +35,7 @@ Slack follows `SlackConfig.minSeverity` (`prisma/schema.prisma:309#"@default(HIG
 
 ## A third path has no severity floor of its own: `scan.completed`
 
-`runPostScanHooks` (`lib/cve/scanner.ts:164#"runPostScanHooks(userId, repoId, repo.fullName, scan.id,"`, called on every CVE scan that completes, whatever severities it found; a scan that returns early because one is already running (`lib/cve/scanner.ts:58-60#"return { scanId: existingRunning.id, alreadyRunning: true };"`) or throws (`lib/cve/scanner.ts:176-188#"throw error;"`) never reaches it) runs `evaluatePolicies` and then `notifyScanCompleted` (`lib/alerts/post-scan.ts:14-34#"degradedReason,"`, `lib/alerts/notifier.ts:285-322#"subscribers.map((wh) => deliverWebhook(userId, wh.url, wh.secret,"`). `notifyScanCompleted` delivers a `scan.completed` webhook event to every subscriber among the 20 oldest enabled webhooks, carrying the scan's `policyViolations` array, with no severity filter of its own. A `CVE_MIN_SEVERITY` policy configured to flag `MEDIUM` and above therefore does reach `scan.completed` webhook subscribers for a `MEDIUM` finding, through this path, even though the same finding never reaches the `cve.critical`/`cve.high` event path, and reaches Slack only when `SlackConfig.minSeverity` is `MEDIUM` or `LOW`.
+`runPostScanHooks` (`lib/cve/scanner.ts:168#"runPostScanHooks(userId, repoId, repo.fullName, scan.id,"`, called on every CVE scan that completes, whatever severities it found; a scan that returns early because one is already running (`lib/cve/scanner.ts:59-61#"return { scanId: existingRunning.id, alreadyRunning: true };"`) or throws (`lib/cve/scanner.ts:180-192#"throw error;"`) never reaches it) runs `evaluatePolicies` and then `notifyScanCompleted` (`lib/alerts/post-scan.ts:14-34#"degradedReason,"`, `lib/alerts/notifier.ts:285-322#"subscribers.map((wh) => deliverWebhook(userId, wh.url, wh.secret,"`). `notifyScanCompleted` delivers a `scan.completed` webhook event to every subscriber among the 20 oldest enabled webhooks, carrying the scan's `policyViolations` array, with no severity filter of its own. A `CVE_MIN_SEVERITY` policy configured to flag `MEDIUM` and above therefore does reach `scan.completed` webhook subscribers for a `MEDIUM` finding, through this path, even though the same finding never reaches the `cve.critical`/`cve.high` event path, and reaches Slack only when `SlackConfig.minSeverity` is `MEDIUM` or `LOW`.
 
 ## Consequence: three paths, three different reachability rules
 

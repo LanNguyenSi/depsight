@@ -80,11 +80,12 @@ flowchart TD
   PR -->|"Dependabot alerts,<br/>PR comment"| GH
 ```
 
-The second diagram shows what the scanners read and where their results are sent. The CVE scanner reads Dependabot alerts and manifests from GitHub and queries OSV; the license and dependency-age scanners read manifests from GitHub and look packages up in the package registries. After a CVE scan the notifier sends the scan's CRITICAL and HIGH advisories to outgoing webhooks (`cve.critical`, `cve.high`) and posts to Slack when the configured minimum severity is reached. After every scan the post-scan hooks evaluate the user's policies and send `scan.completed`.
+The second diagram shows what the scanners read and where their results are sent. The CVE scanner reads Dependabot alerts and manifests from GitHub, queries OSV and, for PHP packages, asks the Packagist advisory API; the license and dependency-age scanners read manifests from GitHub and look packages up in the package registries. After a CVE scan the notifier sends the scan's CRITICAL and HIGH advisories to outgoing webhooks (`cve.critical`, `cve.high`) and posts to Slack when the configured minimum severity is reached. After every scan the post-scan hooks evaluate the user's policies and send `scan.completed`.
 
 ```mermaid
 flowchart TD
   OSV["api.osv.dev"] -->|advisories| CVE["CVE scanner (lib/cve/)"]
+  PKG["packagist.org advisory API"] -->|"advisories (PHP)"| CVE
   GH["GitHub API"] -->|"Dependabot alerts, manifests"| CVE
   GH -->|manifests| LIC["license scanner (lib/license/)"]
   REG["package registries"] -->|"license metadata"| LIC
@@ -102,7 +103,7 @@ flowchart TD
 Credentials per external system:
 
 - **GitHub API:** the stored GitHub OAuth token of the user who tracks the repository (for an API route, the signed-in or token-holding user; for the cron, each user in turn; for the PR scan webhook, the user whose secret verified the delivery).
-- **api.osv.dev and the package registries:** none.
+- **api.osv.dev, the Packagist advisory API and the package registries:** none.
 - **MCP server to depsight:** a `dsat_` Bearer token.
 - **GitHub webhook to depsight:** the per-repository HMAC secret, see [GitHub pull-request webhook](api.md#github-pull-request-webhook).
 

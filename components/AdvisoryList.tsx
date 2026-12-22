@@ -14,7 +14,7 @@ import { SeverityBadge } from './SeverityBadge';
 import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
-type Source = 'dependabot' | 'osv';
+type Source = 'dependabot' | 'osv' | 'packagist';
 
 interface Advisory {
   id: string;
@@ -124,6 +124,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
     switch (s) {
       case 'dependabot': return t['advisory.source.dependabot'];
       case 'osv': return t['advisory.source.osv'];
+      case 'packagist': return t['advisory.source.packagist'];
     }
   };
 
@@ -194,7 +195,8 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
               className={`bg-gray-900 rounded-lg border border-gray-800 p-4 hover:border-gray-700 transition-colors ${state?.status === 'IGNORED' ? 'border-dashed' : ''}`}
             >
               <div className="flex items-start justify-between gap-3">
-                <div className="flex-1 min-w-0">
+                {/* A title, name or range without a space wraps instead of widening the page. */}
+                <div className="flex-1 min-w-0 [overflow-wrap:anywhere]">
                   <div className="flex items-center gap-2 flex-wrap">
                     <SeverityBadge severity={advisory.severity} />
                     <span

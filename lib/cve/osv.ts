@@ -1316,13 +1316,22 @@ async function queryOsvBatches(
  * was found but is reported through `noteDegraded` (lib/scan/degraded.ts), so
  * a scanner that tracks degraded sources does not count the run as a success.
  * A failure in a secondary ecosystem is reported under a label naming it.
+ *
+ * `phpDependencies` are the PHP entries collected for OSV, whatever OSV then
+ * answered, for the Packagist lookup (lib/cve/packagist.ts); absent when the
+ * repository has none or they were not collected.
  */
 export async function fetchOsvAdvisories(
   accessToken: string,
   owner: string,
   repo: string,
   branch: string,
-): Promise<{ advisories: GitHubAdvisory[]; ecosystem: string | null }> {
+): Promise<{
+  advisories: GitHubAdvisory[];
+  ecosystem: string | null;
+  phpDependencies?: Array<{ name: string; version: string }>;
+}> {
+  let phpDependencies: DepEntry[] | undefined;
   try {
     // 1. Detect ecosystems
     const ecosystemInfo = await detectEcosystem(accessToken, owner, repo, branch);
@@ -1360,12 +1369,20 @@ export async function fetchOsvAdvisories(
       // (narrow override, lockfile maps, repo-local names), see entry-cap.ts.
       deps = capDependencyEntries(deps, target.eco);
       if (deps.length === 0) continue;
+      if (target.eco === 'php') phpDependencies = deps;
 
-      const vulnToDeps = await queryOsvBatches(deps, target.osvEco, tag);
-      if (vulnToDeps.size > 0) groups.push({ target, vulnToDeps });
+      try {
+        const vulnToDeps = await queryOsvBatches(deps, target.osvEco, tag);
+        if (vulnToDeps.size > 0) groups.push({ target, vulnToDeps });
+      } catch (err) {
+        // An answer the batch reading cannot take: the later ecosystems are
+        // still collected and asked about.
+        console.warn(`[osv] querybatch answer not readable${tag}:`, err);
+        noteDegraded(`OSV querybatch${tag}`, err);
+      }
     }
 
-    if (groups.length === 0) return { advisories: [], ecosystem: eco };
+    if (groups.length === 0) return { advisories: [], ecosystem: eco, phpDependencies };
 
     // 3. Fetch full vuln details with bounded concurrency, once per vuln id
     const vulnIds = [...new Set(groups.flatMap((g) => [...g.vulnToDeps.keys()]))];
@@ -1440,10 +1457,10 @@ export async function fetchOsvAdvisories(
       }
     }
 
-    return { advisories, ecosystem: eco };
+    return { advisories, ecosystem: eco, phpDependencies };
   } catch (err) {
     console.warn('[osv] unexpected error in fetchOsvAdvisories:', err);
     noteDegraded('OSV scan', err);
-    return { advisories: [], ecosystem: null };
+    return { advisories: [], ecosystem: null, phpDependencies };
   }
 }

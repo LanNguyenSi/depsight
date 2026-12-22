@@ -30,8 +30,8 @@ them.
   per-ecosystem preparation (Java full-name matching, PyPI free-text
   normalization, Rust dual-license reduction) that runs before it.
 - [CVE channel merge and scores](cve-channel-merge-and-scores.md), how the
-  Dependabot and OSV channels become one advisory list keyed by identifier and
-  package, the one risk formula and the three lists it is applied to (the
+  Dependabot, OSV and Packagist channels become one advisory list keyed by
+  identifier and package, the one risk formula and the three lists it is applied to (the
   merged scan, the Advisory dedupe SQL, the PR scan's raw Dependabot alerts),
   and the inputs and penalties of the overview's health score.
 
