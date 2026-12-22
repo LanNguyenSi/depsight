@@ -52,7 +52,7 @@ Create an API token on the Settings page (or via `POST /api/tokens` from a signe
 
 ## Known limitations
 
-- A scan with 0 advisories does not rule out a vulnerable package that is only installed transitively: it shows up only once GitHub has raised a Dependabot alert for it (not so for PHP with a `composer.lock`, whose locked packages are all asked about).
+- A scan with 0 advisories does not rule out a vulnerable package that is only installed transitively: it shows up only once GitHub has raised a Dependabot alert for it (not so for PHP with a `composer.lock`, whose locked release versions are asked about too).
 - License detection does not cover Go (modules are listed as `UNKNOWN`).
 
 The full list is in [docs/features.md](docs/features.md#known-limitations).

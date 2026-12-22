@@ -15,6 +15,7 @@ import { failingScanners, getScannerStatuses } from '@/lib/scan/freshness';
 import { runPostScanHooks } from '@/lib/alerts/post-scan';
 import { fetchPackagistAdvisories } from '@/lib/cve/packagist';
 import { trackDegraded } from '@/lib/scan/degraded';
+import { MAX_SCAN_WORK_STEPS, scanWork, spendWork } from '@/lib/scan/work-budget';
 import { ENTRY_REPOS } from './helpers/entry-cap-repos';
 
 const { store, gh } = vi.hoisted(() => {
@@ -794,7 +795,7 @@ describe('Packagist source', () => {
       { ghsaId: 'GHSA-repo-repo-repo' },
       null,
     ],
-    ['line breaks and bidi controls in the title', { title: 'a\nb\u202Ec\u0007' }, { summary: 'a b c' }, null],
+    ['line breaks and bidi controls in the title', { title: 'a\nb\u202Ec\u2028d\u2029e\u0007' }, { summary: 'a b c d e' }, null],
     ['a title of control characters only', { title: '\r\n' }, { summary: 'PKSA-aaaa-bbbb-cccc' }, null],
     ['no reportedAt', { reportedAt: undefined }, { publishedAt: null }, FIELD],
     ['a reportedAt without a time', { reportedAt: '2024-03-01' }, { publishedAt: null }, FIELD],
@@ -919,6 +920,18 @@ describe('Packagist source', () => {
     setFetch({ packagist: answer({ 'acme/lib': [...records, numbered(600, '<9')] }) });
 
     const { value, degraded } = await trackDegraded(() => fetchPackagistAdvisories(packages));
+
+    expect(value).toEqual([]);
+    expect(degraded).toBe(SPENT);
+  });
+
+  it('steps the scan spent on other matching are gone for the lookup', async () => {
+    setFetch({ packagist: answer({ 'acme/lib': [numbered(0, '<9')] }) });
+
+    const { value, degraded } = await trackDegraded(() => {
+      spendWork(scanWork(), MAX_SCAN_WORK_STEPS, 'rust');
+      return fetchPackagistAdvisories([{ name: 'acme/lib', version: '1.0.0' }]);
+    });
 
     expect(value).toEqual([]);
     expect(degraded).toBe(SPENT);
