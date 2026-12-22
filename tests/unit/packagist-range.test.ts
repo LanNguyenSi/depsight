@@ -49,6 +49,7 @@ describe('matchPackagistRange agrees with composer/semver', () => {
     ['an operator apart from its version', '1.5', '>= 1.0 < 2.0', 'yes'],
     ['a strict >', '1.0.0', '>1.0.0', 'no'],
     ['no operator means equal', '1.0.1', '1.0.0', 'no'],
+    ['a trailing vertical tab', '1.5', '>=1.0\u000b', 'yes'],
     ['a version between two || parts', '1.5', '<1.0||>=2.0', 'no'],
     ['a version between two | parts', '1.5', '<1.0 | >=2.0', 'no'],
     ['a leading v on the installed version', 'v1.2.3', '=1.2.3', 'yes'],
@@ -196,6 +197,7 @@ describe('matchPackagistRange answers unreadable', () => {
     ['one bad part beside a matching one', '>=1.0|abc'],
     ['one bad part beside a part that does not match', '<1.0|abc'],
     ['a non-breaking space', '\u00a01.0'],
+    ['a trailing NUL', '1.0\u0000'],
   ])('a text with %s', (_, text) => {
     expect(matchPackagistRange('1.5', text)).toEqual({ status: 'unreadable', what: 'range' });
   });
