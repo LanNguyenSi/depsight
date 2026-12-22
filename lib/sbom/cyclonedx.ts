@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
 import { safeHttpUrl } from '@/lib/url/safe-http-url';
+import { packagistAdvisoryUrl } from '@/lib/cve/packagist';
 
 // CycloneDX 1.4 JSON schema types
 export interface CycloneDXComponent {
@@ -215,6 +216,11 @@ export async function generateSBOM(
               name: 'OSV',
               url: `https://osv.dev/vulnerability/${advisory.ghsaId}`,
             }
+          : advisory.source === 'packagist'
+          ? {
+              name: 'Packagist',
+              url: packagistAdvisoryUrl(advisory.ghsaId),
+            }
           : {
               name: 'GitHub Advisory Database',
               // Stored rows can predate the ingestion guard: omit, never export the raw value.
@@ -222,7 +228,8 @@ export async function generateSBOM(
             },
         ratings: [{
           severity: severityToCycloneDX(advisory.severity),
-          source: { name: advisory.cveId ? 'NVD' : 'GitHub' },
+          // Packagist's own rating, whether or not the advisory has a CVE.
+          source: { name: advisory.source === 'packagist' ? 'Packagist' : advisory.cveId ? 'NVD' : 'GitHub' },
         }],
         description: advisory.summary,
         properties: [

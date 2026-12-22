@@ -44,7 +44,7 @@ flowchart TD
 
 ## What is compared
 
-The current side is the repository's open Dependabot alerts, read through `fetchRepoAdvisories` (`lib/pr/pr-scanner.ts:24#"const scanResult = await fetchRepoAdvisories(accessToken, owner, repo);"`), which pages through `listAlertsForRepo` with `state: 'open'` (`lib/cve/github-advisories.ts:93-97#"state: 'open',"`). The module imports no OSV code (`lib/pr/pr-scanner.ts:1-5#"import { formatCVEComment } from './comment-formatter';"`), so the OSV channel of the CVE scan takes no part. The function calls no pull request endpoint either: the pull request number only selects where the comment goes, so neither the diff nor the head commit is read.
+The current side is the repository's open Dependabot alerts, read through `fetchRepoAdvisories` (`lib/pr/pr-scanner.ts:24#"const scanResult = await fetchRepoAdvisories(accessToken, owner, repo);"`), which pages through `listAlertsForRepo` with `state: 'open'` (`lib/cve/github-advisories.ts:93-97#"state: 'open',"`). The module imports no OSV code (`lib/pr/pr-scanner.ts:1-5#"import { formatCVEComment } from './comment-formatter';"`), so the OSV channel of the CVE scan (and the Packagist lookup that follows it) takes no part. The function calls no pull request endpoint either: the pull request number only selects where the comment goes, so neither the diff nor the head commit is read.
 
 The baseline is the caller's tracked row of the repository (`lib/pr/pr-scanner.ts:19-20#"where: { owner, name: repo, userId, tracked: true },"`) and its newest `Scan` row with status `COMPLETED` and a `cvePayload` (the same filter `GET /api/scan` and `GET /api/history` use), ordered by `scannedAt` (`lib/pr/pr-scanner.ts:32-42#"include: { advisories: { select: { ghsaId: true } } },"`). An alert counts as new when its `ghsaId` is not among that row's Advisory rows (`lib/pr/pr-scanner.ts:50-51#"(a) => !previousGhsaIds.has(a.ghsaId),"`). The match is on the GHSA id alone, not on the package.
 
@@ -57,7 +57,7 @@ Consequences that follow from the code:
 
 ## Totals and risk score in the comment
 
-The comment's total and risk score are those of the raw Dependabot alert list (`lib/pr/pr-scanner.ts:86-87#"scanResult.riskScore,"`). The CVE scan stores values computed after merging the OSV channel and collapsing repeated Dependabot alerts for one advisory and package, so the two can differ in both directions; see [CVE channel merge and scores](cve-channel-merge-and-scores.md). The listed new alerts are not collapsed either: one advisory raised for the same package in two manifests is listed twice.
+The comment's total and risk score are those of the raw Dependabot alert list (`lib/pr/pr-scanner.ts:86-87#"scanResult.riskScore,"`). The CVE scan stores values computed after merging the OSV and Packagist findings and collapsing repeated Dependabot alerts for one advisory and package, so the two can differ in both directions; see [CVE channel merge and scores](cve-channel-merge-and-scores.md). The listed new alerts are not collapsed either: one advisory raised for the same package in two manifests is listed twice.
 
 ## Comment upkeep
 

@@ -1,7 +1,8 @@
 // Degraded-source marker (task 0f3559ba): drives the REAL scanners and the REAL
 // source readers (Dependabot fetch, OSV fetch, manifest discovery, license
 // lookup, dependency-age analysis) against an in-memory Repo row. Only the
-// GitHub client, the global fetch (OSV, registries) and prisma are faked.
+// GitHub client, the global fetch (OSV, Packagist, registries) and prisma are
+// faked.
 //
 // A scanner whose source could not be read must not advance its last-success
 // time and must show the failure marker; a source that was read and simply had
@@ -21,6 +22,8 @@ const { store, gh } = vi.hoisted(() => {
     nextScanId: 1,
     /** Rows handed to createMany per table, summed over the run. */
     rows: { advisory: 0, licenseResult: 0, dependency: 0 },
+    /** The advisory rows handed to createMany. */
+    advisories: [] as Array<Record<string, unknown>>,
     /** Package names of the license and dependency rows, in the order handed over. */
     names: { licenseResult: [] as string[], dependency: [] as string[] },
   };
@@ -59,7 +62,13 @@ vi.mock('@/lib/prisma', () => {
   const tx = {
     repo: repoApi,
     scan: scanApi,
-    advisory: { createMany: vi.fn(async ({ data }: { data: unknown[] }) => ((store.rows.advisory += data.length), {})) },
+    advisory: {
+      createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+        store.rows.advisory += data.length;
+        store.advisories.push(...data);
+        return {};
+      }),
+    },
     licenseResult: {
       createMany: vi.fn(async ({ data }: { data: Array<{ packageName: string }> }) => {
         store.rows.licenseResult += data.length;
@@ -135,12 +144,13 @@ function setGitHub(fixture: GitHubFixture) {
     if (tree instanceof Error) throw tree;
     return { data: { tree: tree.paths.map((path) => ({ path, type: 'blob' })), truncated: false } };
   });
-  gh.getContent.mockImplementation(async ({ path }: { path: string }) => {
+  gh.getContent.mockImplementation(async ({ path, mediaType }: { path: string; mediaType?: { format: string } }) => {
     const entry = files[path];
     if (entry === undefined) throw httpError(404, 'Not Found');
     if (entry instanceof Error) throw entry;
     if (Array.isArray(entry)) return { data: entry.map((name) => ({ name, type: 'file' })) };
-    return b64(entry);
+    // A composer.lock is read in the raw media type, the text itself.
+    return mediaType?.format === 'raw' ? { data: entry } : b64(entry);
   });
   gh.paginate.mockImplementation(async () => {
     if (dependabot instanceof Error) throw dependabot;
@@ -161,14 +171,19 @@ interface FetchFixture {
   querybatch?: Response | Error;
   vulnDetail?: Response | Error;
   registry?: Response | Error;
+  packagist?: Response | Error;
 }
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
+const PACKAGIST_ADVISORIES = 'https://packagist.org/api/security-advisories/';
+/** The answer of the advisory endpoint when it has nothing for any name. */
+const noAdvisories = () => jsonResponse({ advisories: [] });
+
 function setFetch(fixture: FetchFixture = {}) {
-  const fetchMock = vi.fn(async (input: string | URL | Request) => {
+  const fetchMock = vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>(async (input) => {
     const url = String(input);
     const pick = (answer: Response | Error | undefined, fallback: Response) => {
       if (answer instanceof Error) throw answer;
@@ -176,6 +191,7 @@ function setFetch(fixture: FetchFixture = {}) {
     };
     if (url.includes('api.osv.dev/v1/querybatch')) return pick(fixture.querybatch, jsonResponse({ results: [] }));
     if (url.includes('api.osv.dev/v1/vulns/')) return pick(fixture.vulnDetail, jsonResponse({ id: 'x' }));
+    if (url === PACKAGIST_ADVISORIES) return pick(fixture.packagist, noAdvisories());
     if (url.includes('registry.npmjs.org')) return pick(fixture.registry, jsonResponse({ license: 'MIT', 'dist-tags': { latest: '1.0.0' } }));
     throw new Error(`unexpected fetch ${url}`);
   });
@@ -234,6 +250,7 @@ beforeEach(() => {
   store.scans = [];
   store.nextScanId = 1;
   store.rows = { advisory: 0, licenseResult: 0, dependency: 0 };
+  store.advisories = [];
   store.names = { licenseResult: [], dependency: [] };
   for (const fn of Object.values(gh)) fn.mockReset();
   setGitHub({});
@@ -517,6 +534,334 @@ describe('OSV source', () => {
   });
 });
 
+// The Packagist advisory lookup of the CVE scan. Its answer comes from a foreign
+// server, so the tables below drive the real scan with one answer each.
+describe('Packagist source', () => {
+  const composerJson = (require: Record<string, string>) => JSON.stringify({ require });
+  const composerLock = (packages: Record<string, string>) =>
+    JSON.stringify({ packages: Object.entries(packages).map(([name, version]) => ({ name, version })) });
+  const repoOf = (files: Record<string, string>): GitHubFixture => ({ tree: { paths: Object.keys(files) }, files });
+  const PHP_REPO = repoOf({
+    'composer.json': composerJson({ 'acme/lib': '^1.0' }),
+    'composer.lock': composerLock({ 'acme/lib': '1.2.0' }),
+  });
+
+  /** A record as the endpoint sends it. */
+  const record = (fields: Record<string, unknown> = {}) => ({
+    advisoryId: 'PKSA-aaaa-bbbb-cccc',
+    packageName: 'acme/lib',
+    remoteId: 'acme/lib/CVE-2024-1000.yaml',
+    title: 'Injection in acme/lib',
+    link: 'https://example.org/advisory',
+    cve: 'CVE-2024-1000',
+    affectedVersions: '>=1.0.0,<1.4.2',
+    source: 'FriendsOfPHP/security-advisories',
+    reportedAt: '2024-03-01 23:30:00',
+    composerRepository: 'https://packagist.org',
+    severity: 'high',
+    sources: [
+      { name: 'GitHubRepository', remoteId: 'GHSA-repo-repo-repo' },
+      { name: 'GitHub', remoteId: 'GHSA-main-main-main' },
+      { name: 'FriendsOfPHP/security-advisories', remoteId: 'acme/lib/CVE-2024-1000.yaml' },
+    ],
+    ...fields,
+  });
+  /** A second, sound record: whatever happens to the one beside it, its row stays. */
+  const SOUND = record({
+    advisoryId: 'PKSA-ssss-ssss-ssss',
+    cve: 'CVE-2024-2000',
+    sources: [{ name: 'GitHub', remoteId: 'GHSA-safe-safe-safe' }],
+    remoteId: 'x',
+  });
+  const answer = (advisories: unknown) => jsonResponse({ advisories });
+
+  const ROW = {
+    scanId: 'scan-1',
+    ghsaId: 'GHSA-main-main-main',
+    cveId: 'CVE-2024-1000',
+    severity: 'HIGH',
+    summary: 'Injection in acme/lib',
+    packageName: 'acme/lib',
+    ecosystem: 'php',
+    vulnerableRange: '>=1.0.0 <1.4.2',
+    fixedVersion: '1.4.2',
+    publishedAt: new Date('2024-03-01T23:30:00.000Z'),
+    url: 'https://example.org/advisory',
+    source: 'packagist',
+  };
+  const PAGE = 'https://packagist.org/security-advisories/PKSA-aaaa-bbbb-cccc';
+
+  const packagistCalls = (fetchMock: ReturnType<typeof setFetch>) =>
+    fetchMock.mock.calls.filter(([url]) => String(url) === PACKAGIST_ADVISORIES);
+  const namesAsked = (init: unknown) => ((init as RequestInit).body as URLSearchParams).getAll('packages[]');
+
+  async function scan(fixture: FetchFixture, repo: GitHubFixture = PHP_REPO) {
+    seedHealthyAtT1();
+    setGitHub(repo);
+    const fetchMock = setFetch(fixture);
+    await runners.cve();
+    expect(store.scans[0].status).toBe('COMPLETED');
+    return fetchMock;
+  }
+  const reasonOf = () => store.scans[0].degradedReason;
+
+  it('a range that holds the locked version becomes an advisory, when OSV has no hit', async () => {
+    const fetchMock = await scan({ packagist: answer({ 'acme/lib': [record()] }) });
+
+    expect(store.advisories).toEqual([ROW]);
+    expect(store.scans[0]).toMatchObject({ cveCount: 1, highCount: 1, riskScore: 5 });
+    expectSuccess('cve');
+    // Public names and a generic client name leave, nothing about the repository.
+    const calls = packagistCalls(fetchMock);
+    expect(calls).toHaveLength(1);
+    expect(namesAsked(calls[0][1])).toEqual(['acme/lib']);
+    expect(calls[0][1]).toMatchObject({
+      method: 'POST',
+      redirect: 'manual',
+      headers: { Accept: 'application/json', 'User-Agent': 'depsight/1.0' },
+      signal: expect.any(AbortSignal),
+    });
+    expect(Object.keys(calls[0][1]!.headers!)).toEqual(['Accept', 'User-Agent']);
+  });
+
+  const NPM_AND_PHP = repoOf({
+    'package.json': NPM_MANIFEST_WITH_DEP,
+    'composer.json': composerJson({ 'acme/lib': '1.2.0' }),
+  });
+
+  it.each([
+    ['OSV answers 500', { querybatch: jsonResponse({}, 500) }, PHP_REPO],
+    ['OSV cannot be reached', { querybatch: new Error('fetch failed') }, PHP_REPO],
+    // npm is asked first here, and its answer makes the reading of the batch throw.
+    ['the OSV answer for an earlier ecosystem cannot be read', { querybatch: jsonResponse({ results: [{ vulns: 5 }] }) }, NPM_AND_PHP],
+    [
+      'the OSV vulnerability record cannot be read',
+      {
+        querybatch: jsonResponse({ results: [{ vulns: [{ id: 'GHSA-x' }] }] }),
+        vulnDetail: jsonResponse({ id: 'GHSA-x', aliases: 5 }),
+      },
+      PHP_REPO,
+    ],
+  ])('Packagist is still asked when %s', async (_name, fixture, repo) => {
+    await scan({ ...fixture, packagist: answer({ 'acme/lib': [record()] }) }, repo);
+
+    expect(store.advisories.map((row) => row.source)).toEqual(['packagist']);
+    expectDegraded('cve', /OSV/);
+    expect(reasonOf()).not.toContain('Packagist');
+  });
+
+  it('a repository without PHP dependencies sends Packagist nothing', async () => {
+    const fetchMock = await scan({}, repoOf({ 'package.json': NPM_MANIFEST_WITH_DEP }));
+
+    expect(packagistCalls(fetchMock)).toEqual([]);
+    expectSuccess('cve');
+  });
+
+  it('a Dependabot alert and an OSV hit for the same advisories are not added again', async () => {
+    seedHealthyAtT1();
+    setGitHub({
+      ...PHP_REPO,
+      dependabot: [
+        {
+          security_advisory: { ghsa_id: 'GHSA-repo-repo-repo', severity: 'high', summary: 's' },
+          security_vulnerability: { package: { name: 'Acme/Lib', ecosystem: 'composer' } },
+        },
+      ],
+    });
+    setFetch({
+      querybatch: jsonResponse({ results: [{ vulns: [{ id: 'GHSA-osv' }] }] }),
+      vulnDetail: jsonResponse({ id: 'GHSA-osv', aliases: ['CVE-2024-2000'] }),
+      packagist: answer({ 'acme/lib': [record(), SOUND] }),
+    });
+
+    await runners.cve();
+
+    expect(store.advisories.map((row) => [row.source, row.ghsaId])).toEqual([
+      ['dependabot', 'GHSA-repo-repo-repo'],
+      ['osv', 'GHSA-osv'],
+    ]);
+    expectSuccess('cve');
+  });
+
+  it.each([
+    ['cannot be reached', new TypeError('fetch failed'), 'a request failed or timed out'],
+    ['times out', new DOMException('aborted due to timeout', 'TimeoutError'), 'a request failed or timed out'],
+    ['answers 500', jsonResponse({ advisories: [] }, 500), 'status that is not ok'],
+    ['redirects', new Response(null, { status: 302, headers: { location: 'https://example.org/' } }), 'status that is not ok'],
+    ['announces more than 8 MiB', new Response('{}', { headers: { 'content-length': '8388609' } }), 'an answer over 8388608 bytes'],
+    ['is no JSON', new Response('<html>secret-of-the-answer'), 'not in the expected form'],
+    ['is the JSON null', jsonResponse(null), 'not in the expected form'],
+    ['has no advisories field', jsonResponse({ status: 'error' }), 'not in the expected form'],
+    ['has a text as its advisories', answer('secret-of-the-answer'), 'not in the expected form'],
+    ['has a number as its advisories', answer(1), 'not in the expected form'],
+    ['has null as its advisories', answer(null), 'not in the expected form'],
+    ['has a filled list as its advisories', answer([record()]), 'not in the expected form'],
+    ['has no list for a package', answer({ 'acme/lib': { a: record() } }), 'not in the expected form'],
+  ])('an answer that %s degrades the scan and stores no row', async (_name, packagist, reason) => {
+    await scan({ packagist });
+
+    expect(store.advisories).toEqual([]);
+    expectDegraded('cve', 'Packagist advisories: ');
+    expect(reasonOf()).toContain(reason);
+    expect(reasonOf()).not.toContain('secret-of-the-answer');
+  });
+
+  it('the empty array of an answer without a hit is a success', async () => {
+    await scan({ packagist: noAdvisories() });
+
+    expect(store.advisories).toEqual([]);
+    expectSuccess('cve');
+  });
+
+  it('a package that was not asked for is left out and degrades the scan', async () => {
+    await scan({
+      packagist: answer({
+        'evil/other': [record({ packageName: 'evil/other' })],
+        'acme/lib': [SOUND],
+      }),
+    });
+
+    expect(store.advisories.map((row) => row.packageName)).toEqual(['acme/lib']);
+    expectDegraded('cve', 'a package that was not asked for');
+  });
+
+  const FIELD = 'Packagist advisories: a record with a missing or wrong field';
+  const RANGE = 'Packagist advisories: an affected version range could not be read';
+
+  it.each([
+    ['is null', null],
+    ['is a text', 'secret-of-the-answer'],
+    ['has no advisoryId', record({ advisoryId: undefined })],
+    ['has a number as advisoryId', record({ advisoryId: 7 })],
+    ['has a path as advisoryId', record({ advisoryId: '../x' })],
+    ['has a too long advisoryId', record({ advisoryId: 'a'.repeat(65) })],
+    ['names another package', record({ packageName: 'acme/other' })],
+    ['has no packageName', record({ packageName: undefined })],
+    ['has a list as affectedVersions', record({ affectedVersions: ['<2.0'] })],
+  ])('a record that %s is left out and degrades the scan', async (_name, broken) => {
+    await scan({ packagist: answer({ 'acme/lib': [broken, SOUND] }) });
+
+    expect(store.advisories.map((row) => row.ghsaId)).toEqual(['GHSA-safe-safe-safe']);
+    expectDegraded('cve', FIELD);
+    expect(reasonOf()).toBe(FIELD);
+  });
+
+  it.each([
+    ['in a form that is not read', '^1.0'],
+    ['longer than the reader takes', `<2.0|${'<1.0|'.repeat(900)}<2.0`],
+  ])('a range %s is left out and degrades the scan', async (_name, affectedVersions) => {
+    await scan({ packagist: answer({ 'acme/lib': [record({ affectedVersions }), SOUND] }) });
+
+    expect(store.advisories.map((row) => row.ghsaId)).toEqual(['GHSA-safe-safe-safe']);
+    expectDegraded('cve', RANGE);
+    expect(reasonOf()).toBe(RANGE);
+  });
+
+  // [what the record holds, its fields, the columns that differ from ROW, the reason]
+  it.each([
+    ['no title', { title: undefined }, { summary: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
+    ['an empty title', { title: '' }, { summary: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
+    ['a number as title', { title: 5 }, { summary: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
+    ['a NUL byte and half a surrogate pair in the title', { title: 'a\u0000b\uD800c \u{1F600}' }, { summary: 'abc \u{1F600}' }, FIELD],
+    ['a title cut inside a surrogate pair', { title: `${'t'.repeat(999)}\u{1F600}` }, { summary: 't'.repeat(999) }, null],
+    ['a script link', { link: 'javascript:alert(1)' }, { url: PAGE }, null],
+    ['a link past 2048 characters', { link: `https://example.org/${'a'.repeat(2048)}` }, { url: PAGE }, null],
+    ['an http link', { link: 'http://example.org/a' }, { url: 'http://example.org/a' }, null],
+    ['no link', { link: undefined }, { url: PAGE }, FIELD],
+    ['null as cve', { cve: null }, { cveId: null }, null],
+    ['an empty cve', { cve: '' }, { cveId: null }, null],
+    ['no cve', { cve: undefined }, { cveId: null }, FIELD],
+    ['a text that is no CVE id', { cve: 'CVE-2024-1\u0000' }, { cveId: null }, FIELD],
+    ['no reportedAt', { reportedAt: undefined }, { publishedAt: null }, FIELD],
+    ['a reportedAt without a time', { reportedAt: '2024-03-01' }, { publishedAt: null }, FIELD],
+    ['a month 13', { reportedAt: '2024-13-01 00:00:00' }, { publishedAt: null }, FIELD],
+    ['a day past the end of the month', { reportedAt: '2024-02-30 00:00:00' }, { publishedAt: null }, FIELD],
+    ['the year 0', { reportedAt: '0000-01-01 00:00:00' }, { publishedAt: null }, FIELD],
+    ['critical severity', { severity: 'critical' }, { severity: 'CRITICAL' }, null],
+    ['medium severity', { severity: 'medium' }, { severity: 'MEDIUM' }, null],
+    ['low severity', { severity: 'low' }, { severity: 'LOW' }, null],
+    ['null severity', { severity: null }, { severity: 'UNKNOWN' }, null],
+    ['another severity word', { severity: 'moderate' }, { severity: 'UNKNOWN' }, null],
+    ['no remoteId', { remoteId: undefined }, {}, FIELD],
+    ['no sources', { sources: undefined, remoteId: 'GHSA-only-only-only' }, { ghsaId: 'GHSA-only-only-only' }, FIELD],
+    ['a source that is null', { sources: [null] }, { ghsaId: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
+    ['a source without a remoteId', { sources: [{ name: 'GitHub' }] }, { ghsaId: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
+    ['no GHSA id', { sources: [] }, { ghsaId: 'PKSA-aaaa-bbbb-cccc' }, null],
+    ['a GHSA id with a NUL byte', { sources: [{ name: 'GitHub', remoteId: 'GHSA-main-main-main\u0000' }] }, { ghsaId: 'PKSA-aaaa-bbbb-cccc' }, null],
+    ['a GHSA id as remoteId only', { sources: [], remoteId: 'GHSA-only-only-only' }, { ghsaId: 'GHSA-only-only-only' }, null],
+  ] as Array<[string, Record<string, unknown>, Record<string, unknown>, string | null]>)(
+    'a record with %s is stored as a row the database takes',
+    async (_name, fields, columns, reason) => {
+      await scan({ packagist: answer({ 'acme/lib': [record(fields)] }) });
+
+      expect(store.advisories).toEqual([{ ...ROW, ...columns }]);
+      expect(reasonOf()).toBe(reason);
+    },
+  );
+
+  it('asks in lower case and keeps the name the repository declares', async () => {
+    const fetchMock = await scan(
+      { packagist: answer({ 'acme/lib': [record()] }) },
+      repoOf({ 'composer.json': composerJson({ 'Acme/Lib': '1.2.0' }) }),
+    );
+
+    expect(namesAsked(packagistCalls(fetchMock)[0][1])).toEqual(['acme/lib']);
+    expect(store.advisories).toEqual([{ ...ROW, packageName: 'Acme/Lib' }]);
+  });
+
+  // Two projects with their own locks: [the versions, the rows as version range]
+  it.each([
+    ['the second is in the range', ['2.0.0', '1.2.0'], 1],
+    ['both are in the range', ['1.1.0', '1.2.0'], 1],
+    ['the first cannot be read', ['1.0.0-custom', '1.2.0'], 1],
+    ['neither is in the range', ['2.0.0', '3.0.0'], 0],
+    // A version that is not read is no failure of Packagist.
+    ['the only readable one is outside', ['1.0.0-custom', '2.0.0'], 0],
+  ])('one row per advisory and package over two installed versions: %s', async (_name, versions, count) => {
+    const files: Record<string, string> = {};
+    versions.forEach((version, i) => {
+      files[`p${i}/composer.json`] = composerJson({ 'acme/lib': '*' });
+      files[`p${i}/composer.lock`] = composerLock({ 'acme/lib': version });
+    });
+
+    await scan({ packagist: answer({ 'acme/lib': [record()] }) }, repoOf(files));
+
+    expect(store.advisories).toHaveLength(count);
+    expectSuccess('cve');
+  });
+
+  it.each([
+    ['both requests answer', false],
+    ['the first request fails', true],
+  ])('501 packages are asked about in requests of 500 at most: %s', async (_name, firstFails) => {
+    const names = Array.from({ length: 501 }, (_, i) => `acme/p${i}`);
+    seedHealthyAtT1();
+    setGitHub(repoOf({ 'composer.json': composerJson(Object.fromEntries(names.map((n) => [n, '1.2.0']))) }));
+    const asked: string[][] = [];
+    const other = setFetch();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init?: RequestInit) => {
+        if (input !== PACKAGIST_ADVISORIES) return other(input, init);
+        asked.push(namesAsked(init));
+        if (firstFails && asked.length === 1) throw new TypeError('fetch failed');
+        const last = asked[asked.length - 1].at(-1)!;
+        return answer({ [last]: [record({ packageName: last })] });
+      }),
+    );
+
+    await runners.cve();
+
+    expect(asked.map((chunk) => chunk.length)).toEqual([500, 1]);
+    expect(asked.flat()).toEqual(names);
+    expect(store.advisories.map((row) => row.packageName)).toEqual(
+      firstFails ? ['acme/p500'] : ['acme/p499', 'acme/p500'],
+    );
+    if (firstFails) expectDegraded('cve', 'Packagist advisories: a request failed');
+    else expectSuccess('cve');
+  });
+});
+
 describe('manifest discovery source', () => {
   it.each(SCANNERS)('a manifest file that cannot be read (500) degrades the %s scanner', async (scanner) => {
     seedHealthyAtT1();
@@ -631,6 +976,7 @@ describe('dependency entry limit', () => {
           osvQueries += queries.length;
           return jsonResponse({ results: queries.map(() => ({})) });
         }
+        if (url === PACKAGIST_ADVISORIES) return noAdvisories();
         registryUrls.push(url);
         return new Response('{}', { status: 404 });
       }),
@@ -751,6 +1097,7 @@ describe('input budgets', () => {
           const { queries } = JSON.parse(init!.body!) as { queries: unknown[] };
           return jsonResponse({ results: queries.map(() => ({})) });
         }
+        if (url === PACKAGIST_ADVISORIES) return noAdvisories();
         return new Response('{}', { status: 404 });
       }),
     );

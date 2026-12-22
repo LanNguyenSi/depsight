@@ -14,7 +14,7 @@ export interface GitHubAdvisory {
   fixedVersion: string | null;
   publishedAt: Date | null;
   url: string | null;
-  source: 'dependabot' | 'osv';
+  source: 'dependabot' | 'osv' | 'packagist';
 }
 
 export interface ScanResult {

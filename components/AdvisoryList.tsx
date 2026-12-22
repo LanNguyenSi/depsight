@@ -14,7 +14,7 @@ import { SeverityBadge } from './SeverityBadge';
 import { safeHttpUrl } from '@/lib/url/safe-http-url';
 
 type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
-type Source = 'dependabot' | 'osv';
+type Source = 'dependabot' | 'osv' | 'packagist';
 
 interface Advisory {
   id: string;
@@ -124,6 +124,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
     switch (s) {
       case 'dependabot': return t['advisory.source.dependabot'];
       case 'osv': return t['advisory.source.osv'];
+      case 'packagist': return t['advisory.source.packagist'];
     }
   };
 

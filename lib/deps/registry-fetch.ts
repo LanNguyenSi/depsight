@@ -64,12 +64,27 @@ export const MAVEN_CENTRAL_MAX_BYTES = 1 * 1024 * 1024;
  */
 export const NPM_LATEST_MAX_BYTES = 1 * 1024 * 1024;
 
+/**
+ * One Packagist security advisory answer (lib/cve/packagist.ts, at most 500
+ * names). Largest measured response: 6,773,699 bytes, the list of every package
+ * with an advisory, 1,806 of them
+ * (`curl --compressed 'https://packagist.org/api/security-advisories/?updatedSince=100'`,
+ * decoded), so an answer about 500 names stays below the cap. That list grows:
+ * re-measure when it nears the cap.
+ */
+export const PACKAGIST_ADVISORIES_MAX_BYTES = 8 * 1024 * 1024;
+
 export interface RegistryFetchOptions {
   /** Decoded body bytes accepted; above it the reader is cancelled. */
   maxBytes: number;
   /** Deadline for the whole lookup, passed as an abort signal to `fetch`. */
   timeoutMs: number;
   headers?: Record<string, string>;
+  /** A lookup is a GET unless it sends its question in a body. */
+  method?: 'POST';
+  body?: URLSearchParams;
+  /** With `manual` a redirect is not followed; it counts as a status that is not ok. */
+  redirect?: 'manual';
 }
 
 /**
@@ -84,9 +99,12 @@ export interface RegistryFetchOptions {
  */
 export async function fetchRegistryBody(
   url: string,
-  { maxBytes, timeoutMs, headers }: RegistryFetchOptions,
+  { maxBytes, timeoutMs, headers, method, body, redirect }: RegistryFetchOptions,
 ): Promise<string | null> {
   const resp = await fetch(url, {
+    method,
+    body,
+    redirect,
     headers,
     signal: AbortSignal.timeout(timeoutMs),
   });

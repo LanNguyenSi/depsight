@@ -66,4 +66,17 @@ describe('SBOM advisory url guard', () => {
     expect(osvVuln.source?.name).toBe('OSV');
     expect(osvVuln.source?.url).toBe('https://osv.dev/vulnerability/GHSA-osv-0000-0000');
   });
+
+  it('names Packagist and its advisory page for a packagist finding', async () => {
+    const bom = await generate([
+      { ...base, source: 'packagist', cveId: 'CVE-2024-1000', url: 'https://example.org/advisory' },
+    ]);
+
+    const [vuln] = bom.vulnerabilities!;
+    expect(vuln.source).toEqual({
+      name: 'Packagist',
+      url: 'https://packagist.org/security-advisories/GHSA-aaaa-bbbb-cccc',
+    });
+    expect(vuln.ratings?.[0].source).toEqual({ name: 'Packagist' });
+  });
 });

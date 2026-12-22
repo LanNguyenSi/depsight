@@ -126,7 +126,7 @@ model Advisory {
 
   ghsaId          String  // primary advisory id: GHSA when available, else the source's canonical id (e.g. OSV PYSEC-/GO-/RUSTSEC-)
   cveId           String? // CVE-YYYY-NNNNN
-  source          String  @default("dependabot") // advisory source: 'dependabot' | 'osv'
+  source          String  @default("dependabot") // advisory source: 'dependabot' | 'osv' | 'packagist'
   severity        Severity
   summary         String
   packageName     String

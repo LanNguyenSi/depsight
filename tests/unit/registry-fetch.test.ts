@@ -7,6 +7,8 @@
  * a failed lookup.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 import {
   fetchRegistryBody,
@@ -56,6 +58,36 @@ describe('fetchRegistryBody', () => {
     fetchMock = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     expect(await fetchRegistryBody(PYPI_URL, { maxBytes: 1024, timeoutMs: 1000 })).toBe('{"ok":true}');
+  });
+
+  // Against the real fetch on a loopback server: `manual` must not request the target.
+  it('sends a POST body and does not follow a redirect with redirect: manual', async () => {
+    const seen: string[] = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        seen.push(`${req.method} ${req.url} ${body}`);
+        res.writeHead(302, { location: '/elsewhere' }).end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/ask`;
+
+      const answer = await fetchRegistryBody(url, {
+        method: 'POST',
+        body: new URLSearchParams([['packages[]', 'a']]),
+        redirect: 'manual',
+        maxBytes: 1024,
+        timeoutMs: 5000,
+      });
+
+      expect(answer).toBeNull();
+      expect(seen).toEqual(['POST /ask packages%5B%5D=a']);
+    } finally {
+      server.close();
+    }
   });
 
   it('forwards the caller headers', async () => {

@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma';
 import { fetchRepoAdvisories, buildScanResult } from './github-advisories';
 import type { ScanResultWithStatus } from './github-advisories';
 import { fetchOsvAdvisories } from './osv';
+import { fetchPackagistAdvisories } from './packagist';
 import { mergeCveAdvisories } from './merge';
 import { notifyForScan } from '@/lib/alerts/notifier';
 import { runPostScanHooks } from '@/lib/alerts/post-scan';
@@ -68,10 +69,10 @@ export async function scanRepository(
   });
 
   try {
-    // Both sources are read inside a tracking scope: a source that cannot be
+    // All sources are read inside a tracking scope: a source that cannot be
     // read (revoked token, outage) must not look like "read, nothing found".
     const {
-      value: { dependabotResult, osvAdvisories, ecosystem },
+      value: { dependabotResult, osvAdvisories, packagistFindings, ecosystem },
       degraded,
     } = await trackDegraded(async () => {
       // Fetch Dependabot advisories (source: 'dependabot').
@@ -88,24 +89,27 @@ export async function scanRepository(
       }
 
       // Fetch OSV advisories (never throws; source: 'osv')
-      const { advisories: osvAdvisories, ecosystem } = await fetchOsvAdvisories(
-        accessToken,
-        repo.owner,
-        repo.name,
-        repo.defaultBranch,
-      );
-      return { dependabotResult, osvAdvisories, ecosystem };
+      const {
+        advisories: osvAdvisories,
+        ecosystem,
+        phpDependencies,
+      } = await fetchOsvAdvisories(accessToken, repo.owner, repo.name, repo.defaultBranch);
+
+      // Packagist is asked about the PHP entries collected for OSV, whatever
+      // OSV answered (never throws; source: 'packagist')
+      const packagistFindings = await fetchPackagistAdvisories(phpDependencies ?? []);
+      return { dependabotResult, osvAdvisories, packagistFindings, ecosystem };
     });
 
-    // Dedup OSV against Dependabot keyed by (identifier, packageName): an OSV
-    // finding for a package Dependabot did NOT cover is preserved, and OSV
-    // alias-pair duplicates of the same vuln+package collapse to one.
-    const mergedAdvisories = mergeCveAdvisories(dependabotResult.advisories, osvAdvisories);
+    // One row per identifier and package: an OSV finding for a package
+    // Dependabot did NOT cover is preserved, a Packagist finding neither of the
+    // two covers is added, and alias duplicates collapse to one.
+    const mergedAdvisories = mergeCveAdvisories(dependabotResult.advisories, osvAdvisories, packagistFindings);
     const merged = buildScanResult(mergedAdvisories);
 
     // Store advisories and update scan in DB
     await prisma.$transaction(async (tx) => {
-      // Bulk create all advisories (Dependabot + OSV deduped)
+      // Bulk create all advisories (of every source, deduped)
       if (mergedAdvisories.length > 0) {
         await tx.advisory.createMany({
           data: mergedAdvisories.map((a) => ({

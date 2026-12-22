@@ -159,3 +159,82 @@ describe('mergeCveAdvisories()', () => {
     expect(keys).toEqual(['GHSA-1 a', 'GHSA-1 b', 'GHSA-2 c']);
   });
 });
+
+describe('mergeCveAdvisories(): Packagist findings', () => {
+  const php = (overrides: Partial<GitHubAdvisory> = {}) =>
+    makeAdvisory({
+      ghsaId: 'GHSA-pack-pack-pack',
+      packageName: 'acme/lib',
+      ecosystem: 'php',
+      source: 'packagist',
+      ...overrides,
+    });
+  const finding = (overrides: Partial<GitHubAdvisory> = {}, otherGhsaIds: string[] = []) => ({
+    advisory: php(overrides),
+    otherGhsaIds,
+  });
+  const sources = (rows: GitHubAdvisory[]) => rows.map((row) => `${row.source} ${row.ghsaId}`);
+  const dependabot = (overrides: Partial<GitHubAdvisory>) =>
+    php({ source: 'dependabot', ecosystem: 'composer', ...overrides });
+  const osv = (overrides: Partial<GitHubAdvisory>) => php({ source: 'osv', ...overrides });
+
+  it.each([
+    ['its GHSA id, Dependabot', [dependabot({})], [], finding()],
+    ['its GHSA id, OSV', [], [osv({})], finding()],
+    ['another of its GHSA ids, Dependabot', [dependabot({ ghsaId: 'GHSA-two' })], [], finding({}, ['GHSA-two'])],
+    ['another of its GHSA ids, OSV', [], [osv({ ghsaId: 'GHSA-two' })], finding({}, ['GHSA-two'])],
+    ['its CVE, Dependabot', [dependabot({ ghsaId: 'GHSA-two', cveId: 'CVE-2024-1' })], [], finding({ cveId: 'CVE-2024-1' })],
+    ['its CVE, OSV', [], [osv({ ghsaId: 'GHSA-two', cveId: 'CVE-2024-1' })], finding({ cveId: 'CVE-2024-1' })],
+    ['a name in other letters, Dependabot', [dependabot({ packageName: 'Acme/Lib' })], [], finding()],
+    ['a name in other letters, the finding', [dependabot({})], [], finding({ packageName: 'Acme/Lib' })],
+  ])('drops a finding already reported under %s', (_name, fromDependabot, fromOsv, fromPackagist) => {
+    const result = mergeCveAdvisories(fromDependabot, fromOsv, [fromPackagist]);
+
+    expect(result).toEqual([...fromDependabot, ...fromOsv]);
+  });
+
+  it('keeps the finding for another package, and the rows carry no extra field', () => {
+    const result = mergeCveAdvisories([dependabot({ packageName: 'acme/other' })], [], [finding({}, ['GHSA-two'])]);
+
+    expect(result).toHaveLength(2);
+    expect(result[1]).toEqual(php());
+  });
+
+  it('Dependabot wins over OSV and Packagist', () => {
+    const result = mergeCveAdvisories([dependabot({})], [osv({})], [finding()]);
+
+    expect(sources(result)).toEqual(['dependabot GHSA-pack-pack-pack']);
+  });
+
+  it('npm names differing in letter case stay two packages', () => {
+    const upper = makeAdvisory({ ghsaId: 'GHSA-a', packageName: 'JSONStream' });
+    const lower = makeAdvisory({ ghsaId: 'GHSA-a', packageName: 'jsonstream', source: 'osv' });
+
+    expect(mergeCveAdvisories([upper], [lower])).toEqual([upper, lower]);
+  });
+
+  it.each([
+    [
+      'of two records that share an id the more severe stays',
+      [finding({ severity: 'LOW' }), finding({ severity: 'CRITICAL' })],
+      'CRITICAL GHSA-pack-pack-pack',
+    ],
+    [
+      'a record with a GHSA id stays over one without, whatever its rating',
+      [
+        finding({ ghsaId: 'PKSA-x', cveId: 'CVE-2024-1', severity: 'CRITICAL' }),
+        finding({ cveId: 'CVE-2024-1', severity: 'LOW' }),
+      ],
+      'LOW GHSA-pack-pack-pack',
+    ],
+    [
+      'records sharing a second GHSA id are one',
+      [finding({}, ['GHSA-two']), finding({ ghsaId: 'GHSA-two', severity: 'LOW' })],
+      'HIGH GHSA-pack-pack-pack',
+    ],
+  ])('%s', (_name, findings, expected) => {
+    for (const order of [findings, [...findings].reverse()]) {
+      expect(mergeCveAdvisories([], [], order).map((row) => `${row.severity} ${row.ghsaId}`)).toEqual([expected]);
+    }
+  });
+});
