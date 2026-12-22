@@ -217,6 +217,20 @@ done
   fi
 }
 
+# (d4) a BACKUP_DIR below a directory that cannot be entered stops the run before docker
+if [ "$(id -u)" = 0 ]; then
+  echo "SKIP: (d4) unreachable BACKUP_DIR: running as root, which enters mode-000 directories"
+else
+  mkdir -p "$WORKDIR/d4_locked"; chmod 000 "$WORKDIR/d4_locked"
+  run_backup "$WORKDIR/d4_locked/dir"
+  chmod 755 "$WORKDIR/d4_locked"
+  if [ "$rc" = 1 ] && [ ! -s "$FAKE_DOCKER_LOG" ]; then
+    pass "(d4) a BACKUP_DIR that cannot be reached -> exit 1 before any docker call"
+  else
+    fail "(d4) unreachable BACKUP_DIR: rc=$rc docker=[$(cat "$FAKE_DOCKER_LOG")]"
+  fi
+fi
+
 # (e) rotation by count: 5 old dumps, KEEP_FILES=3 -> newest 3 remain, new dump among them
 {
   d="$WORKDIR/e"; mkdir -p "$d"
@@ -916,7 +930,8 @@ dump_age() { valid_dump_body > "$1/$2"; touch_age "$1/$2" "$3"; }
 # (s5) a daily job passes the default: a dump 25 h old is within the default 26 h, a
 # dump 27 h old is not (the margin either side of a daily cadence). The passing half
 # pins the age the message prints (25 h), not just that it printed some age. With the
-# clock fixed to the second, the limit is inclusive: 26 h passes, one second more fails.
+# clock fixed to the second, the limit is inclusive: 26 h passes, one second more fails,
+# and the minutes of the message are exact.
 {
   d="$WORKDIR/s5"; mkdir -p "$d"
   dump_age "$d" depsight-20300101_000000.sql 25
@@ -926,12 +941,30 @@ dump_age() { valid_dump_body > "$1/$2"; touch_age "$1/$2" "$3"; }
   m="$(stat -c %Y "$d/depsight-20300101_000000.sql" 2>/dev/null || stat -f %m "$d/depsight-20300101_000000.sql")"
   run_check "$d" FAKE_DATE="$((m + 26 * 3600))"; r3=$rc
   run_check "$d" FAKE_DATE="$((m + 26 * 3600 + 1))"; r4=$rc
-  if [ "$r3" = 0 ] && [ "$r4" = 4 ] && [ "$r1" = 0 ] && grep -qF "newest dump $d/depsight-20300101_000000.sql is 25 h " <<< "$o1" \
+  run_check "$d" FAKE_DATE="$((m + 25 * 3600 + 1800))"; o5="$out_text"
+  if [ "$r3" = 0 ] && [ "$r4" = 4 ] && grep -qF " is 25 h 30 min old, " <<< "$o5" && [ "$r1" = 0 ] && grep -qF "newest dump $d/depsight-20300101_000000.sql is 25 h " <<< "$o1" \
     && grep -qF "within the limit of 26 h" <<< "$o1" && [ -z "$e1" ] \
     && [ "$r2" = 4 ] && grep -qF "over the limit of 26 h" <<< "$e2" && [ -z "$o2" ] && ! used_docker; then
     pass "(s5) --check: default 26 h passes a 25 h old dump (the message says 25 h) and one exactly 26 h old, refuses one a second or an hour older"
   else
-    fail "(s5) --check default limit: $r1/$r2/$r3/$r4 [$o1] [$e2]"
+    fail "(s5) --check default limit: $r1/$r2/$r3/$r4 [$o1] [$e2] [$o5]"
+  fi
+}
+
+# (s5b) the size floor is inclusive: a dump of exactly 1024 bytes with its marker passes,
+# one byte less is truncated
+{
+  d="$WORKDIR/s5b"; mkdir -p "$d"; got=""
+  marker='-- PostgreSQL database dump complete'
+  for size in 1024 1023; do
+    printf '%0*d\n%s\n' "$((size - ${#marker} - 2))" 0 "$marker" > "$d/depsight-20300101_000000.sql"
+    run_check "$d"
+    got="$got$(wc -c < "$d/depsight-20300101_000000.sql" | tr -d ' '):$rc;"
+  done
+  if [ "$got" = "1024:0;1023:4;" ]; then
+    pass "(s5b) --check: a dump of exactly 1024 bytes passes, 1023 bytes is truncated"
+  else
+    fail "(s5b) --check size floor: $got"
   fi
 }
 
@@ -995,7 +1028,7 @@ dump_age() { valid_dump_body > "$1/$2"; touch_age "$1/$2" "$3"; }
   d="$WORKDIR/s8"; mkdir -p "$d"
   valid_dump_body > "$d/depsight-20300101_000000.sql"
   got=""
-  for spec in "0:2" "-1:2" "1.5:2" "abc:2" "876001:2" "0000000000:2" "18446744073709551642:2" "1:0" "26:0" "876000:0"; do
+  for spec in "0:2" "-1:2" "1.5:2" "abc:2" "876001:2" "0000000000:2" "0000026:2" "18446744073709551642:2" "1:0" "26:0" "876000:0"; do
     v="${spec%:*}"; want="${spec##*:}"
     run_check "$d" BACKUP_MAX_AGE_HOURS="$v"
     if [ "$rc" != "$want" ]; then
@@ -1103,9 +1136,8 @@ dump_age() { valid_dump_body > "$1/$2"; touch_age "$1/$2" "$3"; }
 # (s12) a directory or a newest dump that cannot be read is a read failure, not "no dump":
 # exit 4 with its own reason on stderr, nothing on stdout, no docker call and no dump
 # written (the check ends with 0, 2 or 4 whatever fails inside it, so it can never fall
-# through to the dump below). The two mode-000 cases are skipped when the driver runs as
-# root, which reads a mode-000 file anyway; the dangling symlink is a real read failure
-# for every user.
+# through to the dump below). The row is skipped when the driver runs as root, which
+# reads a mode-000 file anyway.
 {
   if [ "$(id -u)" = 0 ]; then
     echo "SKIP: (s12) --check unreadable: running as root, which reads mode-000 files"
@@ -1230,10 +1262,12 @@ newest="$bd/depsight-20300101_000000.sql"
 
 # (s12d) whatever else stops the evaluation is exit 4 "the check itself failed": a value
 # that is digits but no number to bash (09), a pass line that never arrives although the
-# function ends with 0 (an exported echo that drops it), and one that cannot be written
+# function ends with 0 (an exported echo that drops it), other text before the pass line,
+# and a pass line or a reason that cannot be written
 {
   got=""
   broken_check date_octal date "echo 09" "the check itself failed (status 1)"
+  broken_check grep_noise grep "echo noise" "the check itself failed (status 0)"
   # shellcheck disable=SC2329  # invoked by the script under test
   echo() { case "$*" in "backup --check: newest dump "*) return 0 ;; *) builtin echo "$@" ;; esac; }
   export -f echo
@@ -1244,8 +1278,11 @@ newest="$bd/depsight-20300101_000000.sql"
   : > "$FAKE_DOCKER_LOG"; rc=0
   env PATH="$FAKE_BIN:$PATH" BACKUP_DIR="$bd" "$BACKUP_SCRIPT" --check >&- 2>/dev/null || rc=$?
   [ "$rc" = 4 ] && ! used_docker || got="${got}closed_stdout:rc=$rc;"
+  rc=0
+  env PATH="$(stub_path closed_stderr date "echo 09")" BACKUP_DIR="$bd" "$BACKUP_SCRIPT" --check >/dev/null 2>&- || rc=$?
+  [ "$rc" = 4 ] && ! used_docker || got="${got}closed_stderr:rc=$rc;"
   if [ -z "$got" ]; then
-    pass "(s12d) --check: an arithmetic error, a missing pass line and an unwritable pass line -> exit 4, no dump"
+    pass "(s12d) --check: an arithmetic error, a missing or disturbed pass line and a closed stdout or stderr -> exit 4, no dump"
   else
     fail "(s12d) --check failed evaluation: $got"
   fi

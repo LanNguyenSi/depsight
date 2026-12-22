@@ -76,9 +76,9 @@
 #      service is not running
 #   3  dump is published and valid, but the off-host hook failed (rotation is
 #      skipped so a broken off-host copy never pushes older dumps out)
-# Exit codes (--check: its own codes, nothing else; a monitor treats every non-zero code
-# as a failure, each failed case prints its own reason on stderr and writes nothing on
-# stdout):
+# Exit codes (--check: its own codes; a monitor treats every non-zero code as a failure,
+# each failed case prints its own reason on stderr and writes nothing on stdout. A signal,
+# or a shell that cannot start the evaluation, ends with its own non-zero code):
 #   0  the newest dump is not older than BACKUP_MAX_AGE_HOURS whole hours and passes the
 #      dump validation (its line on stdout, stderr empty)
 #   2  configuration refused: an unusable BACKUP_MAX_AGE_HOURS, a BACKUP_DIR inside the
