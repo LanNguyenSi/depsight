@@ -20,14 +20,19 @@
 #
 # --check: monitor mode for a cron or a monitor that must fail when there is no usable
 # recent dump. It reads BACKUP_DIR only and writes, deletes, rotates and creates
-# nothing and calls no docker command, so it works while the stack is down. The newest
+# nothing and calls no docker command, so it works while the stack is down. Of the
+# variables below it uses BACKUP_DIR and BACKUP_MAX_AGE_HOURS; the others are neither
+# used nor validated. The newest
 # depsight-*.sql by modification time decides (an older valid dump does not make a
 # truncated or too-old newest one pass; hidden .depsight-*.sql.tmp temp files are not
 # dumps): 0 when it is not older than BACKUP_MAX_AGE_HOURS whole hours and passes the
 # same validation a dump passes before it is published (size floor, completion marker as
 # a whole line), exit 4 with the reason on stderr when the directory or a dump is
-# missing, the newest dump or the directory cannot be read, the newest dump is older
-# than the limit, or it is truncated. A modification time in the future counts as fresh.
+# missing, the newest dump, the directory or the clock cannot be read, the newest dump
+# is older than the limit, or it is truncated. A modification time in the future counts
+# as fresh. The evaluation ends the run with 0 only after it printed its pass line;
+# anything that stops it on the way is exit 4, "the check itself failed". What a tool or
+# the shell prints on stderr during the evaluation is dropped.
 # The pre-restore dump restore.sh takes carries the same name, so a restore within the
 # limit makes --check pass: --check answers "is there a usable recent dump", not "did the
 # dump job run" (see docs/configuration.md).
@@ -65,11 +70,10 @@
 #   0  dump written and validated (hook, if set, succeeded; rotation done)
 #   1  pg_dump failed or the dump failed validation (nothing published)
 #   2  refused before dumping: bad configuration (also an unknown or empty argument),
-#      an unusable BACKUP_MAX_AGE_HOURS is refused here only in --check mode and is
-#      ignored by the dump run, BACKUP_DIR inside the checkout but
-#      outside backups/, compose file missing, the containers of the project
-#      were created from another compose file (scripts/check-running-stack.sh; override
-#      COMPOSE_GUARD_FORCE=1), or the db service is not running
+#      BACKUP_DIR inside the checkout but outside backups/, compose file missing, the
+#      containers of the project were created from another compose file
+#      (scripts/check-running-stack.sh; override COMPOSE_GUARD_FORCE=1), or the db
+#      service is not running
 #   3  dump is published and valid, but the off-host hook failed (rotation is
 #      skipped so a broken off-host copy never pushes older dumps out)
 # Exit codes (--check: its own codes, nothing else; a monitor treats every non-zero code
@@ -80,12 +84,16 @@
 #   2  configuration refused: an unusable BACKUP_MAX_AGE_HOURS, a BACKUP_DIR inside the
 #      checkout but outside backups/, an unknown or empty argument
 #   4  no usable recent dump: BACKUP_DIR missing or not a directory, no depsight-*.sql
-#      in it, the newest dump or the directory cannot be read, the newest dump is older
-#      than the limit, or it is truncated
+#      in it, the newest dump, the directory or the clock cannot be read, the newest
+#      dump is older than the limit, it is truncated, or the check itself failed
 set -euo pipefail
 umask 077
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The script's own directory without dirname: a check calls no external tool outside its
+# evaluation, so a misbehaving one cannot end the run before it.
+self="${BASH_SOURCE[0]}"
+[ "$self" != "${self##*/}" ] || self="./$self"
+REPO_ROOT="$(cd "${self%/*}/.." && pwd)"
 COMPOSE_FILE="${BACKUP_COMPOSE_FILE:-$REPO_ROOT/docker-compose.traefik.yml}"
 DB_SERVICE="${BACKUP_DB_SERVICE:-db}"
 BACKUP_DIR="${BACKUP_DIR:-$REPO_ROOT/backups}"
@@ -97,32 +105,137 @@ CHECK_HOURS="${BACKUP_MAX_AGE_HOURS:-26}"
 OFFHOST_HOOK="${BACKUP_OFFHOST_HOOK:-}"
 SKIP_ROTATION="${BACKUP_SKIP_ROTATION:-}"
 
-refuse() { echo "backup: $*" >&2; exit 2; }
+# The stderr of a refusal; the check moves it to fd 3, see check_dump.
+reason_fd=2
+refuse() { echo "backup: $*" >&"$reason_fd"; exit 2; }
 
 # The two tests a dump must pass before it is published, and the same two --check asks of
 # the newest dump: a non-trivial size and pg_dump's completion marker as a whole line
 # (a data row that merely contains the text is not a marker). The size read is left in
 # $dump_size for the caller's message. Status: 0 valid, 1 below the size floor, 2 no
 # marker, 3 the file could not be read (no [ -r ] test: root reads a mode-000 file, and
-# what matters here is whether the read works). Callers keep their own messages and exit
-# codes; call it as `dump_is_valid f || code=$?` so the failed test, not the script,
-# carries the status.
+# what matters here is whether the read works), 4 grep itself failed (the dump run words
+# it like a missing marker). Callers keep their own messages and exit codes; call it as
+# `dump_is_valid f || code=$?` so the failed test, not the script, carries the status.
 dump_size=0
 dump_is_valid() {
+  local found=0
   # The group's braces keep the shell's own error for a failing input redirect off
   # stderr; tr keeps only the digits a padded `wc -c` output is made of. A file that
   # cannot be read fails here, before the two tests, and is the caller's "cannot read".
   dump_size="$( { wc -c < "$1"; } 2>/dev/null | tr -dc '0-9')" || return 3
   [ "$dump_size" -ge 1024 ] || return 1
-  grep -qx -- '-- PostgreSQL database dump complete' "$1" || return 2
-  return 0
+  grep -qx -- '-- PostgreSQL database dump complete' "$1" || found=$?
+  case "$found" in
+    0) return 0 ;;
+    1) return 2 ;;
+    *) return 4 ;;
+  esac
 }
 
-# One optional argument: --check reads BACKUP_DIR only, nothing else takes one. The
-# argument count is decided before its value, so an empty argument is an argument given
-# and is refused, and a run with no argument at all stays the dump run (scripts/restore.sh
-# calls this script without arguments). An unknown argument is refused before anything is
-# read or written, so it takes no dump.
+# A dump inside the checkout but outside backups/ would be sent to the docker daemon
+# with every build (Dockerfile `COPY . .`); only backups/ is in .dockerignore. Resolve
+# through the nearest existing ancestor so symlinks and a not yet created directory
+# are judged by where they really are. Both modes call it; it refuses (exit 2) or
+# returns non-zero when the path cannot be resolved.
+dir_rule() {
+  local abs_dir anc up missing phys_dir phys_repo
+  case "$BACKUP_DIR" in /*) abs_dir="$BACKUP_DIR" ;; *) abs_dir="$PWD/$BACKUP_DIR" ;; esac
+  anc="$abs_dir"
+  while [ ! -d "$anc" ]; do
+    up="$(dirname "$anc")" || return
+    # an answer that is no shorter parent would loop for ever
+    [ "${#up}" -lt "${#anc}" ] || return 1
+    anc="$up"
+  done
+  missing="${abs_dir#"$anc"}"
+  case "$missing/" in
+    */../*) refuse "BACKUP_DIR $BACKUP_DIR has a '..' in a part that does not exist yet; give a plain path" ;;
+  esac
+  phys_dir="$(cd "$anc" && pwd -P)" || return
+  phys_dir="$phys_dir$missing"
+  phys_repo="$(cd "$REPO_ROOT" && pwd -P)" || return
+  case "$phys_dir/" in
+    "$phys_repo/backups/"*) ;;
+    "$phys_repo/"*) refuse "BACKUP_DIR $BACKUP_DIR is inside the checkout but not backups/; dumps there would enter docker build contexts (only backups/ is in .dockerignore). Use $phys_repo/backups or a directory outside the checkout" ;;
+  esac
+}
+
+why() { echo "backup --check: $*" >&3; }
+
+# The whole --check evaluation. It runs inside a command substitution, where errexit is
+# off, so every value it uses is tested here. The pass line is its only output on stdout
+# and its last act; a reason goes to fd 3 (the script's stderr), and what a tool or the
+# shell prints on stderr by itself is dropped. It reads BACKUP_DIR and writes nothing.
+check_dump() {
+  local listing newest valid mtime now age_s age
+  exec 3>&2 2>/dev/null
+  reason_fd=3
+  # A directory that cannot be entered or listed is a read failure, not "no dump". The
+  # test is the operation itself: [ -r ] passes for root on mode 000 and misses mode 444.
+  if [ -d "$BACKUP_DIR" ] && ! ( cd "$BACKUP_DIR" && ls -t ) >/dev/null; then
+    why "cannot read: BACKUP_DIR $BACKUP_DIR cannot be listed"
+    return 4
+  fi
+  dir_rule || { why "cannot read: BACKUP_DIR $BACKUP_DIR cannot be resolved"; return 4; }
+  case "$CHECK_HOURS" in ''|*[!0-9]*) refuse "BACKUP_MAX_AGE_HOURS must be a positive whole number of hours, got '$BACKUP_MAX_AGE_HOURS'" ;; esac
+  # The digit bound comes before the arithmetic so an absurdly long value cannot overflow
+  # it. 10# reads a leading zero as decimal; the variable inside $(( )) carries no quotes,
+  # which bash 3.2 reads as a syntax error.
+  [ "${#CHECK_HOURS}" -le 6 ] || refuse "BACKUP_MAX_AGE_HOURS must be at most 876000 (100 years), got '$BACKUP_MAX_AGE_HOURS'"
+  CHECK_HOURS=$((10#$CHECK_HOURS))
+  [ "$CHECK_HOURS" -ge 1 ] || refuse "BACKUP_MAX_AGE_HOURS must be at least 1, got '$BACKUP_MAX_AGE_HOURS'"
+  [ "$CHECK_HOURS" -le 876000 ] || refuse "BACKUP_MAX_AGE_HOURS must be at most 876000 (100 years), got '$BACKUP_MAX_AGE_HOURS'"
+  if [ ! -d "$BACKUP_DIR" ]; then
+    why "no dump: BACKUP_DIR $BACKUP_DIR does not exist or is not a directory"
+    return 4
+  fi
+  # The glob never matches the hidden .depsight-*.sql.tmp temp files. Without a match it
+  # stays as written and names no file.
+  set -- "$BACKUP_DIR"/depsight-*.sql
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    why "no dump: no depsight-*.sql file in $BACKUP_DIR"
+    return 4
+  fi
+  # ls -t orders by modification time and the names are machine-generated (as in the
+  # rotation). head reads from a process substitution, so a long listing cannot fail the
+  # pipeline and no temp file is made.
+  # shellcheck disable=SC2012
+  listing="$(ls -t "$@")" && newest="$(head -n 1 < <(printf '%s\n' "$listing"))" && [ -n "$newest" ] \
+    || { why "cannot read: the newest dump in $BACKUP_DIR cannot be determined"; return 4; }
+  # The same two tests that publish a dump. The newest file decides alone: a valid older
+  # dump does not carry a truncated newest one.
+  # An empty size is a wc that printed nothing: cannot read, not truncated.
+  valid=0
+  dump_is_valid "$newest" || valid=$?
+  case "$valid:$dump_size" in
+    0:*) ;;
+    1:?*) why "truncated: newest dump $newest is $dump_size bytes, below the 1024-byte floor"; return 4 ;;
+    2:*) why "truncated: newest dump $newest has no '-- PostgreSQL database dump complete' line"; return 4 ;;
+    *) why "cannot read: newest dump $newest cannot be read"; return 4 ;;
+  esac
+  # GNU and BSD stat spell the epoch format differently and there is no portable date -d,
+  # so both stat forms are tried. A failed command leaves the value empty.
+  mtime="$(stat -c %Y "$newest" || stat -f %m "$newest")" || mtime=
+  case "$mtime" in ''|*[!0-9]*) why "cannot read: newest dump $newest cannot be read"; return 4 ;; esac
+  now="$(date +%s)" || now=
+  case "$now" in ''|*[!0-9]*) why "cannot read: the current time cannot be read (date +%s)"; return 4 ;; esac
+  # A modification time in the future counts as fresh on purpose (a clock skew must not
+  # fail a healthy dump; docs/configuration.md states the trade).
+  age_s=$((now - mtime))
+  [ "$age_s" -ge 0 ] || age_s=0
+  age="$((age_s / 3600)) h $(((age_s % 3600) / 60)) min"
+  if [ "$age_s" -gt $((CHECK_HOURS * 3600)) ]; then
+    why "too old: newest dump $newest is $age old, over the limit of $CHECK_HOURS h (BACKUP_MAX_AGE_HOURS)"
+    return 4
+  fi
+  echo "backup --check: newest dump $newest is $age old, within the limit of $CHECK_HOURS h"
+}
+
+# One optional argument: --check, nothing else takes one. The argument count is decided
+# before its value, so an empty argument is an argument given and is refused, and a run
+# with no argument at all stays the dump run (scripts/restore.sh calls this script without
+# arguments). An unknown argument is refused before anything is read or written.
 mode=dump
 if [ "$#" -gt 0 ]; then
   case "$1" in
@@ -135,110 +248,35 @@ if [ "$#" -gt 1 ]; then
   refuse "unexpected argument: $2 (usage: scripts/backup.sh [--check])"
 fi
 
+# A check run ends with 0 only when check_dump printed its pass line, otherwise with 2 or
+# 4, and no statement of the dump part runs. Two places enforce it, whatever fails inside
+# the evaluation: this caller, which does no arithmetic and calls no tool, and the guard
+# before the dump part.
+if [ "$mode" = check ]; then
+  status=0
+  line="$(check_dump)" || status=$?
+  case "$status:$line" in
+    [24]:*) ;;
+    "0:backup --check: newest dump "*) echo "$line" || status=4 ;;
+    *)
+      echo "backup --check: the check itself failed (status $status)" >&2 || :
+      status=4 ;;
+  esac
+  exit "$status"
+fi
+
 case "$KEEP_FILES" in ''|*[!0-9]*) refuse "KEEP_FILES must be a positive integer, got '$KEEP_FILES'" ;; esac
 case "$KEEP_DAYS" in ''|*[!0-9]*) refuse "KEEP_DAYS must be a positive integer, got '$KEEP_DAYS'" ;; esac
 [ "$KEEP_FILES" -ge 1 ] || refuse "KEEP_FILES must be at least 1"
 [ "$KEEP_DAYS" -ge 1 ] || refuse "KEEP_DAYS must be at least 1"
-# Only the dump run needs a compose file and a hook: --check reads BACKUP_DIR only, so
-# it needs neither and one check line serves both stacks.
-if [ "$mode" = dump ]; then
-  [ -f "$COMPOSE_FILE" ] || refuse "compose file not found: $COMPOSE_FILE"
-  if [ -n "$OFFHOST_HOOK" ] && { [ ! -f "$OFFHOST_HOOK" ] || [ ! -x "$OFFHOST_HOOK" ]; }; then
-    refuse "BACKUP_OFFHOST_HOOK is not an executable file: $OFFHOST_HOOK"
-  fi
+[ -f "$COMPOSE_FILE" ] || refuse "compose file not found: $COMPOSE_FILE"
+if [ -n "$OFFHOST_HOOK" ] && { [ ! -f "$OFFHOST_HOOK" ] || [ ! -x "$OFFHOST_HOOK" ]; }; then
+  refuse "BACKUP_OFFHOST_HOOK is not an executable file: $OFFHOST_HOOK"
 fi
+dir_rule
 
-# A directory that cannot be entered or listed is a read failure for --check: it must end
-# here with its own reason, not with "no dump" and not with the exit status of the cd in
-# the rule below. The test is the operation the mode needs, in a subshell so the cwd is
-# untouched (a [ -r ] test would pass for root on a mode-000 directory, where the read
-# still works, and would miss a mode-444 one).
-if [ "$mode" = check ] && [ -d "$BACKUP_DIR" ] \
-  && ! ( cd "$BACKUP_DIR" >/dev/null 2>&1 && ls -t >/dev/null 2>&1 ); then
-  echo "backup --check: cannot read: BACKUP_DIR $BACKUP_DIR cannot be listed" >&2
-  exit 4
-fi
-
-# A dump inside the checkout but outside backups/ would be sent to the docker daemon
-# with every build (Dockerfile `COPY . .`); only backups/ is in .dockerignore. Resolve
-# through the nearest existing ancestor so symlinks and a not yet created directory
-# are judged by where they really are.
-case "$BACKUP_DIR" in /*) abs_dir="$BACKUP_DIR" ;; *) abs_dir="$PWD/$BACKUP_DIR" ;; esac
-anc="$abs_dir"
-while [ ! -d "$anc" ]; do anc="$(dirname "$anc")"; done
-missing="${abs_dir#"$anc"}"
-case "$missing/" in
-  */../*) refuse "BACKUP_DIR $BACKUP_DIR has a '..' in a part that does not exist yet; give a plain path" ;;
-esac
-phys_dir="$(cd "$anc" && pwd -P)$missing"
-phys_repo="$(cd "$REPO_ROOT" && pwd -P)"
-case "$phys_dir/" in
-  "$phys_repo/backups/"*) ;;
-  "$phys_repo/"*) refuse "BACKUP_DIR $BACKUP_DIR is inside the checkout but not backups/; dumps there would enter docker build contexts (only backups/ is in .dockerignore). Use $phys_repo/backups or a directory outside the checkout" ;;
-esac
-
-# --check: the monitor branch, before the guard, the compose file test and the service
-# list, so it needs no docker at all and runs while the stack is down. It reads
-# BACKUP_DIR only: no mkdir, no temp file, no temp reaping, no rotation, no write.
-# BACKUP_MAX_AGE_HOURS belongs to this branch alone: a bad value is refused here (exit 2)
-# and never stops a dump run. Every failed case ends the script here, with exit 2 or 4
-# and its own reason on stderr, so no check run can reach the dump below.
-if [ "$mode" = check ]; then
-  case "$CHECK_HOURS" in ''|*[!0-9]*) refuse "BACKUP_MAX_AGE_HOURS must be a positive whole number of hours, got '$BACKUP_MAX_AGE_HOURS'" ;; esac
-  # 10# forces the decimal reading bash's arithmetic would deny to a bare 08 (it reads
-  # that as invalid octal), so a leading zero never becomes octal nor an error. The digit
-  # bound comes before the evaluation so an absurdly long digit string cannot overflow
-  # the arithmetic that carries the range check. The variable reference inside $(( ))
-  # carries no quotes: bash 3.2 reads $((10#"$x")) as a syntax error, drops the
-  # assignment and goes on with the unvalidated value.
-  [ "${#CHECK_HOURS}" -le 6 ] || refuse "BACKUP_MAX_AGE_HOURS must be at most 876000 (100 years), got '$BACKUP_MAX_AGE_HOURS'"
-  CHECK_HOURS=$((10#$CHECK_HOURS))
-  [ "$CHECK_HOURS" -ge 1 ] || refuse "BACKUP_MAX_AGE_HOURS must be at least 1, got '$BACKUP_MAX_AGE_HOURS'"
-  [ "$CHECK_HOURS" -le 876000 ] || refuse "BACKUP_MAX_AGE_HOURS must be at most 876000 (100 years), got '$BACKUP_MAX_AGE_HOURS'"
-  if [ ! -d "$BACKUP_DIR" ]; then
-    echo "backup --check: no dump: BACKUP_DIR $BACKUP_DIR does not exist or is not a directory" >&2
-    exit 4
-  fi
-  # ls -t orders by modification time and the names are machine-generated (as in the
-  # rotation); the glob never matches the hidden .depsight-*.sql.tmp temp files, and a
-  # missing match leaves newest empty.
-  newest="$( { ls -t "$BACKUP_DIR"/depsight-*.sql 2>/dev/null || true; } | head -n 1 )"
-  if [ -z "$newest" ]; then
-    echo "backup --check: no dump: no depsight-*.sql file in $BACKUP_DIR" >&2
-    exit 4
-  fi
-  # The same two tests that publish a dump: the size floor and the completion marker
-  # as a whole line. The newest file decides alone: a valid older dump does not carry
-  # a truncated newest one.
-  valid=0
-  dump_is_valid "$newest" || valid=$?
-  case "$valid" in
-    0) ;;
-    3)
-      echo "backup --check: cannot read: newest dump $newest cannot be read" >&2
-      exit 4 ;;
-    1)
-      echo "backup --check: truncated: newest dump $newest is $dump_size bytes, below the 1024-byte floor" >&2
-      exit 4 ;;
-    *)
-      echo "backup --check: truncated: newest dump $newest has no '-- PostgreSQL database dump complete' line" >&2
-      exit 4 ;;
-  esac
-  # The age comes from the modification time: GNU and BSD stat spell the epoch format
-  # differently and there is no portable date -d, so both stat forms are tried. A
-  # modification time in the future counts as fresh on purpose (a clock skew must not
-  # fail a healthy dump; docs/configuration.md states the trade).
-  mtime="$(stat -c %Y "$newest" 2>/dev/null || stat -f %m "$newest" 2>/dev/null)" \
-    || { echo "backup --check: cannot read: newest dump $newest cannot be read" >&2; exit 4; }
-  age_s=$(( $(date +%s) - mtime ))
-  [ "$age_s" -ge 0 ] || age_s=0
-  if [ "$age_s" -gt $((CHECK_HOURS * 3600)) ]; then
-    echo "backup --check: too old: newest dump $newest is $((age_s / 3600)) h $(((age_s % 3600) / 60)) min old, over the limit of $CHECK_HOURS h (BACKUP_MAX_AGE_HOURS)" >&2
-    exit 4
-  fi
-  echo "backup --check: newest dump $newest is $((age_s / 3600)) h $(((age_s % 3600) / 60)) min old, within the limit of $CHECK_HOURS h"
-  exit 0
-fi
+# The dump part starts here: it calls docker, writes and deletes.
+[ "$mode" = dump ] || exit 4
 
 DC=(docker compose -f "$COMPOSE_FILE")
 
