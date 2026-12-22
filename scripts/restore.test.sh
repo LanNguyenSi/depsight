@@ -293,7 +293,7 @@ no_tmp_left() {
 # (j) app not running: no stop, no start, and the start command is printed, with and without
 # the schema step. No such line when the script starts the app or leaves the app alone
 {
-  hint="start it with: docker compose -f $COMPOSE_FILE start app"
+  hint="start it with: docker compose -f $COMPOSE_FILE start app (this needs an existing app container;"
   run_restore FAKE_RUNNING=db -- --yes "$DUMP"; r1=$rc; o1="$out_text"
   c1=0; grep -q -E ' (stop|start) ' "$FAKE_DOCKER_LOG" && c1=1
   grep -q ' run --rm -T --no-deps --build migrate' "$FAKE_DOCKER_LOG" || c1=1
@@ -987,10 +987,13 @@ REAL_LOAD='*ON_ERROR_STOP=1 -U depsight -d depsight'
   run_restore 'FAKE_KILL_ON=* run *' FAKE_RUNNING=db -- --yes "$DUMP"
   k3=0; [ "$rc" = 4 ] && grep -qF "then start the app with: docker compose -f $COMPOSE_FILE start app" <<< "$out_text" \
     && ! grep -q ' start app' "$FAKE_DOCKER_LOG" && k3=1
-  if [ "$r1" = 4 ] && [ "$k1" = 1 ] && [ "$r2" = 4 ] && [ "$k2" = 0 ] && [ "$k3" = 1 ] && grep -q "start app" <<< "$o2" && no_tmp_left; then
+  # with an empty RESTORE_APP_SERVICE no start command is named
+  run_restore 'FAKE_KILL_ON=* run *' RESTORE_APP_SERVICE= -- --yes "$DUMP"
+  k4=0; [ "$rc" = 4 ] && ! grep -q "start the app with" <<< "$out_text" && k4=1
+  if [ "$r1" = 4 ] && [ "$k1" = 1 ] && [ "$r2" = 4 ] && [ "$k2" = 0 ] && [ "$k3" = 1 ] && [ "$k4" = 1 ] && grep -q "start app" <<< "$o2" && no_tmp_left; then
     pass "(z2) signal after the COMMIT -> exit 4 saying the restore is committed (migrate and start)"
   else
-    fail "(z2) signal after COMMIT: r1=$r1 k1=$k1 r2=$r2 k3=$k3 out=$o2 / $out_text"
+    fail "(z2) signal after COMMIT: r1=$r1 k1=$k1 r2=$r2 k3=$k3 k4=$k4 out=$o2 / $out_text"
   fi
 }
 
