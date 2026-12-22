@@ -761,6 +761,8 @@ describe('Packagist source', () => {
   it.each([
     ['in a form that is not read', '^1.0'],
     ['longer than the reader takes', `<2.0|${'<1.0|'.repeat(900)}<2.0`],
+    // It costs no more steps than the longest text that is read.
+    ['longer than the steps of a scan reach', '<'.repeat(2_000_000)],
   ])('a range %s is left out and degrades the scan', async (_name, affectedVersions) => {
     await scan({ packagist: answer({ 'acme/lib': [record({ affectedVersions }), SOUND] }) });
 
