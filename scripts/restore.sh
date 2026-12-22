@@ -40,11 +40,13 @@
 #   7. runs the migrate service (RESTORE_MIGRATE_SERVICE), so a dump that predates a
 #      schema change gets the columns and tables the deployed code expects, exactly
 #      as every deploy does (`prisma db push`). `make restore-selfhost` runs it too, on
-#      docker-compose.yml. With RESTORE_MIGRATE_SERVICE empty this step is skipped and the
+#      docker-compose.yml. It runs with --no-deps: db was checked as running in step 2, and
+#      compose must not recreate it from this one file (an override next to it would be lost). With RESTORE_MIGRATE_SERVICE empty this step is skipped and the
 #      script says so (when to do that: docs/configuration.md, Backup and restore on the
 #      self-hosting stack),
 #   8. starts the app again, only after steps 6 and 7 succeeded. After a failure the
-#      app stays stopped on purpose: look at the error first.
+#      app stays stopped on purpose: look at the error first. An app that was not running
+#      before is not started; the script prints the command that starts it.
 #
 # How a load (steps 3 and 6) keeps the dump inside its transaction, without reading the
 # SQL itself (psql does that): the load first sets standard_conforming_strings and
@@ -140,7 +142,7 @@ CHECK_SQL="SELECT pg_catalog.int4(pg_catalog.concat(pg_catalog.repeat('restore.s
 
 DC=(docker compose -f "$COMPOSE_FILE")
 start_hint="docker compose -f $COMPOSE_FILE start $APP_SERVICE"
-migrate_hint="docker compose -f $COMPOSE_FILE run --rm -T --build $MIGRATE_SERVICE"
+migrate_hint="docker compose -f $COMPOSE_FILE run --rm -T --no-deps --build $MIGRATE_SERVICE"
 stopped_app=0
 
 # The scratch database, once its CREATE was sent; dropped by drop_scratch (after the
@@ -538,7 +540,7 @@ committed=1
 
 if [ -n "$MIGRATE_SERVICE" ]; then
   echo "restore: applying the current schema ($MIGRATE_SERVICE)"
-  if ! "${DC[@]}" run --rm -T --build "$MIGRATE_SERVICE"; then
+  if ! "${DC[@]}" run --rm -T --no-deps --build "$MIGRATE_SERVICE"; then
     echo "restore: the dump is restored, but the $MIGRATE_SERVICE step (image build or schema push) failed; see the output above (a dump taken from newer code than the deployed code is one example)." >&2
     [ "$stopped_app" -eq 0 ] || echo "restore: $APP_SERVICE is still stopped" >&2
     echo "restore: after fixing it apply the schema with: $migrate_hint" >&2
@@ -546,7 +548,7 @@ if [ -n "$MIGRATE_SERVICE" ]; then
     exit 4
   fi
 else
-  echo "restore: RESTORE_MIGRATE_SERVICE is empty, schema step skipped; if the dump predates the deployed code, apply the schema yourself now (self-hosting: docs/configuration.md, Self-hosting, step 3) and restart the app"
+  echo "restore: RESTORE_MIGRATE_SERVICE is empty, schema step skipped; only if the dump predates the deployed code, apply the schema yourself (self-hosting: docs/configuration.md, Self-hosting, step 3) and restart the app; for a dump of a newer release leave the schema as it is"
 fi
 
 if [ "$stopped_app" -eq 1 ]; then
@@ -555,5 +557,7 @@ if [ "$stopped_app" -eq 1 ]; then
     echo "restore: the dump is restored, but $APP_SERVICE did not start; run: $start_hint" >&2
     exit 4
   fi
+elif [ -n "$APP_SERVICE" ]; then
+  echo "restore: $APP_SERVICE was not running and was not started; start it with: $start_hint"
 fi
 echo "restore: done"
