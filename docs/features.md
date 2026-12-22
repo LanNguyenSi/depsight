@@ -244,7 +244,7 @@ A complete list of what depsight does today, beyond the headline value props in 
 
 ## Scores
 
-- **Risk score** (per CVE scan): `min(100, round(10 * critical + 5 * high + 2 * medium + 0.5 * low))` over all advisories of the scan, both channels merged, so ten CRITICAL advisories already reach 100. Acknowledged and ignored findings still count (see Per-finding triage above). The overview groups repositories by risk score: 70 and above is high, 40 to 69 medium, below 40 low.
+- **Risk score** (per CVE scan): `min(100, round(10 * critical + 5 * high + 2 * medium + 0.5 * low))` over all advisories of the scan, all sources merged, so ten CRITICAL advisories already reach 100. Acknowledged and ignored findings still count (see Per-finding triage above). The overview groups repositories by risk score: 70 and above is high, 40 to 69 medium, below 40 low.
 - **Health score** (per repository, overview): 100, minus half the risk score, minus 5 per license issue (at most 20), minus up to 30 for the share of outdated dependencies, minus a CI penalty, clamped to 0 to 100.
 
 ## Workflow integrations
