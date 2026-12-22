@@ -51,8 +51,15 @@ case "\$*" in
   *" ps -a -q") if [ "\${FAKE_PSQ_FAIL:-0}" = 1 ]; then [ -n "\${FAKE_PSQ_ERR:-}" ] && printf '%s\n' "\$FAKE_PSQ_ERR" >&2; exit 1; fi; for id in \${FAKE_IDS:-} \${FAKE_STOPPED_IDS:-}; do echo "\$id"; done; exit 0 ;;
   *" ps -q") [ "\${FAKE_PSQ_FAIL:-0}" = 1 ] && exit 1; for id in \${FAKE_IDS:-}; do echo "\$id"; done; exit 0 ;;
   inspect\ *) [ "\${FAKE_INSPECT_FAIL:-0}" = 1 ] && exit 1; var="FAKE_INSPECT_OUT_\${*: -1}"; printf '%s\n' "\${!var:-\${FAKE_INSPECT_OUT:-}}"; exit 0 ;;
-  # make prod / prod-down reach the stub only after the guard let them through
-  *" up "*|*" down") exit 0 ;;
+  # make prod / prod-down reach the stub only after the guard let them through. make prod
+  # builds, runs the schema step and starts: each can be made to fail (FAKE_BUILD_FAIL,
+  # FAKE_RUN_FAIL, FAKE_UP_FAIL), up only when it was asked to --wait for the health check.
+  # With FAKE_READ_STDIN=1 run and up log the line they can read from stdin, the way a
+  # compose question would take an answer.
+  *" build "*) [ "\${FAKE_BUILD_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
+  *" run "*) if [ "\${FAKE_READ_STDIN:-0}" = 1 ] && IFS= read -r answer; then echo "stdin: \$answer" >> "\$FAKE_DOCKER_LOG"; fi; [ "\${FAKE_RUN_FAIL:-0}" = 1 ] && exit 1; exit 0 ;;
+  *" up "*) if [ "\${FAKE_READ_STDIN:-0}" = 1 ] && IFS= read -r answer; then echo "stdin: \$answer" >> "\$FAKE_DOCKER_LOG"; fi; if [ "\${FAKE_UP_FAIL:-0}" = 1 ]; then case " \$* " in *" --wait "*) exit 1 ;; esac; fi; exit 0 ;;
+  *" down") exit 0 ;;
   *" ps "*) [ "\${FAKE_PS_FAIL:-0}" = 1 ] && exit 1; printf '%s\n' \${FAKE_RUNNING:-app db}; exit 0 ;;
   *" exec "*pg_dump*)
     case "\${FAKE_MODE:-valid}" in
@@ -662,16 +669,22 @@ run_make() {
   # DOCKER_HOST and DOCKER_CONTEXT: a real docker reached by mistake fails closed
   out_text="$(env PATH="$FAKE_BIN:$PATH" DOCKER_HOST=unix:///nonexistent DOCKER_CONTEXT=default ${envs[@]+"${envs[@]}"} make -C "$REPO_DIR" "$@" 2>&1)" || rc=$?
 }
-sent_up() { grep -q 'compose -f docker-compose.yml up --build -d' "$FAKE_DOCKER_LOG"; }
+sent_up() { grep -q '^compose -f docker-compose.yml up ' "$FAKE_DOCKER_LOG"; }
+# any step of make prod: the image build, the schema step or the start
+sent_prod() { grep -qE '^compose -f docker-compose.yml (build|run|up) ' "$FAKE_DOCKER_LOG"; }
+# the number of the first log line that is exactly this compose call, empty when not sent
+line_of() { grep -nxF "compose -f docker-compose.yml $1" "$FAKE_DOCKER_LOG" | head -1 | cut -d: -f1 || true; }
 sent_down() { grep -q 'compose -f docker-compose.yml down' "$FAKE_DOCKER_LOG"; }
 if command -v make > /dev/null 2>&1; then
   # (r1) nothing running: the guard asks, then prod goes through; prod-down too
-  run_make -- prod; a=$rc; l_ps="$(grep -n 'ps -a -q' "$FAKE_DOCKER_LOG" | head -1 | cut -d: -f1 || true)"; l_up="$(grep -n ' up ' "$FAKE_DOCKER_LOG" | head -1 | cut -d: -f1 || true)"
+  run_make -- prod; a=$rc; l_ps="$(grep -n 'ps -a -q' "$FAKE_DOCKER_LOG" | head -1 | cut -d: -f1 || true)"
+  l_build="$(line_of 'build app')"; l_run="$(line_of 'run --rm -T --build migrate')"; l_up="$(line_of 'up -d --wait --force-recreate app')"
   run_make -- prod-down; b=$rc
-  if [ "$a" -eq 0 ] && [ "$b" -eq 0 ] && [ -n "$l_ps" ] && [ -n "$l_up" ] && [ "$l_ps" -lt "$l_up" ] && sent_down; then
-    pass "(r1) make prod and prod-down: nothing running passes, the guard runs before docker compose"
+  if [ "$a" -eq 0 ] && [ "$b" -eq 0 ] && [ -n "$l_ps" ] && [ -n "$l_build" ] && [ -n "$l_run" ] && [ -n "$l_up" ] \
+    && [ "$l_ps" -lt "$l_build" ] && [ "$l_build" -lt "$l_run" ] && [ "$l_run" -lt "$l_up" ] && sent_down; then
+    pass "(r1) make prod and prod-down: nothing running passes; the guard, then the image build, the schema step and the start"
   else
-    fail "(r1) make nothing running: $a/$b ps=$l_ps up=$l_up"
+    fail "(r1) make nothing running: $a/$b ps=$l_ps build=$l_build run=$l_run up=$l_up"
   fi
   # (r2) same file: passes
   run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="depsight /srv/depsight/docker-compose.yml" -- prod; a=$rc; up_a=0; sent_up && up_a=1
@@ -682,11 +695,11 @@ if command -v make > /dev/null 2>&1; then
     fail "(r2) make same file: $a/$b up=$up_a down=$dn_b"
   fi
   # (r3) hosted stack: both refused, no up or down reaches docker, the message names the file
-  run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod; a=$rc; o_a="$out_text"; up_a=0; sent_up && up_a=1
+  run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod; a=$rc; o_a="$out_text"; up_a=0; sent_prod && up_a=1
   run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod-down; b=$rc; o_b="$out_text"; dn_b=0; sent_down && dn_b=1
   if [ "$a" -ne 0 ] && [ "$b" -ne 0 ] && [ "$up_a" = 0 ] && [ "$dn_b" = 0 ] \
     && grep -q "docker compose -f docker-compose.traefik.yml" <<< "$o_a" && grep -q "docker compose -f docker-compose.traefik.yml" <<< "$o_b"; then
-    pass "(r3) make prod and prod-down: hosted stack refused, no up or down sent"
+    pass "(r3) make prod and prod-down: hosted stack refused, no build, run, up or down sent"
   else
     fail "(r3) make hosted stack: $a/$b up=$up_a down=$dn_b"
   fi
@@ -696,7 +709,7 @@ if command -v make > /dev/null 2>&1; then
   run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod FORCE=0; c=$rc
   run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod FORCE=; d=$rc
   # FORCE from the shell environment is not an override, only FORCE on the command line is
-  run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" FORCE=1 -- prod; e=$rc; up_e=0; sent_up && up_e=1
+  run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" FORCE=1 -- prod; e=$rc; up_e=0; sent_prod && up_e=1
   run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" FORCE=1 -- prod-down; f=$rc; dn_f=0; sent_down && dn_f=1
   # COMPOSE_GUARD_FORCE=0 in the environment is not an override either; =1 is
   run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" COMPOSE_GUARD_FORCE=0 -- prod; g=$rc
@@ -709,9 +722,9 @@ if command -v make > /dev/null 2>&1; then
   fi
   # (r6) a stopped container of the hosted stack: prod and prod-down are refused too, and so is
   # a stack created from both production files; a stopped container of the same file passes
-  run_make FAKE_STOPPED_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod; a=$rc; up_a=0; sent_up && up_a=1
+  run_make FAKE_STOPPED_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod; a=$rc; up_a=0; sent_prod && up_a=1
   run_make FAKE_STOPPED_IDS=c1 FAKE_INSPECT_OUT="$HOSTED_LABEL" -- prod-down; b=$rc; dn_b=0; sent_down && dn_b=1
-  run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$BOTH_LABEL" -- prod; c=$rc; up_c=0; sent_up && up_c=1
+  run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$BOTH_LABEL" -- prod; c=$rc; up_c=0; sent_prod && up_c=1
   run_make FAKE_IDS=c1 FAKE_INSPECT_OUT="$BOTH_LABEL" -- prod-down; d=$rc; dn_d=0; sent_down && dn_d=1
   run_make FAKE_STOPPED_IDS=c1 FAKE_INSPECT_OUT="depsight /srv/depsight/docker-compose.yml" -- prod; e=$rc
   # a self-host stack started with the documented override file: prod and prod-down go through
@@ -723,6 +736,36 @@ if command -v make > /dev/null 2>&1; then
     pass "(r6) make prod and prod-down: a stopped hosted container and a stack from both production files are refused; a stopped container of docker-compose.yml and a stack with docker-compose.override.yml pass"
   else
     fail "(r6) make stopped/both/override: $a/$b/$c/$d/$e/$f/$g up=$up_a/$up_c/$up_f down=$dn_b/$dn_d/$dn_g"
+  fi
+  # (r7) a failing step of make prod ends the target non-zero and nothing after it is sent
+  steps_sent() { awk '$1 == "compose" && $4 ~ /^(build|run|up)$/ { printf "%s ", $4 }' "$FAKE_DOCKER_LOG"; }
+  got=""
+  for switch in FAKE_BUILD_FAIL FAKE_RUN_FAIL FAKE_UP_FAIL; do
+    run_make "$switch=1" -- prod
+    got="$got$switch:$([ "$rc" -ne 0 ] && echo failed || echo passed):$(steps_sent);"
+  done
+  if [ "$got" = "FAKE_BUILD_FAIL:failed:build ;FAKE_RUN_FAIL:failed:build run ;FAKE_UP_FAIL:failed:build run up ;" ]; then
+    pass "(r7) make prod: a failing image build, schema step or health wait fails the target and stops there"
+  else
+    fail "(r7) make failing step: $got"
+  fi
+  # (r8) compose can ask before it recreates a volume whose configuration changed (the data is
+  # lost): the schema step and the start get no input, so an answer on make's stdin is not read
+  run_make FAKE_READ_STDIN=1 -- prod <<< $'y\ny'
+  if [ "$rc" -eq 0 ] && sent_up && ! grep -q '^stdin:' "$FAKE_DOCKER_LOG"; then
+    pass "(r8) make prod: no compose call can take an answer from stdin"
+  else
+    fail "(r8) make stdin: rc=$rc $(grep '^stdin:' "$FAKE_DOCKER_LOG" || true)"
+  fi
+  # (r9) the self-hosting backup and restore targets name docker-compose.yml, and the restore
+  # runs without a migrate service (dry run: make prints the recipe and runs nothing)
+  run_make -- -n backup-selfhost; a=$rc; o_a="$out_text"
+  run_make -- -n restore-selfhost FILE=dump.sql CONFIRM=yes; b=$rc
+  if [ "$a" -eq 0 ] && [ "$b" -eq 0 ] && grep -q '^BACKUP_COMPOSE_FILE=docker-compose.yml scripts/backup.sh' <<< "$o_a" \
+    && grep -q '^BACKUP_COMPOSE_FILE=docker-compose.yml RESTORE_MIGRATE_SERVICE= scripts/restore.sh --yes  *dump.sql' <<< "$out_text"; then
+    pass "(r9) make backup-selfhost and restore-selfhost pass the self-hosting file, the restore an empty migrate service"
+  else
+    fail "(r9) make selfhost targets: $a/$b $o_a // $out_text"
   fi
   # (r5) make backup passes the guard on to backup.sh: refused on a mismatch, FORCE=1 goes on
   run_make BACKUP_DIR="$WORKDIR/r5a" FAKE_IDS=c1 FAKE_INSPECT_OUT="$SELF_LABEL" -- backup; a=$rc; dir_a=0; [ -d "$WORKDIR/r5a" ] && dir_a=1

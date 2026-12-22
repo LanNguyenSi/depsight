@@ -979,8 +979,8 @@ REAL_LOAD='*ON_ERROR_STOP=1 -U depsight -d depsight'
   fi
 }
 
-# (sh1) skipping the migrate step is announced: an empty RESTORE_MIGRATE_SERVICE (the
-# self-hosting docker-compose.yml has no migrate service) prints the skip and the way
+# (sh1) skipping the migrate step is announced: an empty RESTORE_MIGRATE_SERVICE (what
+# make restore-selfhost passes) prints the skip and the way
 # to apply the schema; unset (migrate runs) and a named service print nothing of it
 {
   run_restore RESTORE_MIGRATE_SERVICE= -- --yes "$DUMP"; r1=$rc; o1="$out_text"

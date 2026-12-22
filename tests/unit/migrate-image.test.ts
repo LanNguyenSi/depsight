@@ -1,7 +1,7 @@
-// The production schema step (the `migrate` service of docker-compose.traefik.yml, run by the
-// .relay.yml post_update hook, which builds it after the pull) must run the Prisma CLI that
-// package-lock.json pins, from an image built with the app, and must fetch nothing when it
-// runs. A step that downloads a `prisma@<pin>` of its own drifts from the app's @prisma/client
+// The production schema step (the `migrate` service: of docker-compose.traefik.yml, run by the
+// .relay.yml post_update hook, which builds it after the pull, and of docker-compose.yml, run by
+// `make prod`) must run the Prisma CLI that package-lock.json pins, from an image built with the
+// app, and must fetch nothing when it runs. A step that downloads a `prisma@<pin>` of its own drifts from the app's @prisma/client
 // 6 and needs outbound network on a database network that has none.
 //
 // These tests read the shipped files as text (no docker needed); the build and a run against
@@ -18,11 +18,12 @@ const ROOT = resolve(__dirname, '../..');
 const read = (file: string) => readFileSync(join(ROOT, file), 'utf8');
 
 const HOSTED_FILE = 'docker-compose.traefik.yml';
+const SELF_HOSTED_FILE = 'docker-compose.yml';
 
 /** The body of the `migrate` service block (indented lines up to the next top-level entry). */
-function migrateBlock(): string {
-  const match = read(HOSTED_FILE).match(/^ {2}migrate:\n((?: {4}.*\n| *\n)+)/m);
-  expect(match, `${HOSTED_FILE} has a migrate service`).not.toBeNull();
+function migrateBlock(file = HOSTED_FILE): string {
+  const match = read(file).match(/^ {2}migrate:\n((?: {4}.*\n| *\n)+)/m);
+  expect(match, `${file} has a migrate service`).not.toBeNull();
   return (match as RegExpMatchArray)[1];
 }
 
@@ -51,15 +52,15 @@ const stage = (name: string) => {
 };
 
 describe('migrate service uses the repo build', () => {
-  it('builds target migrate of this repo Dockerfile and names no image of its own', () => {
-    const block = code(migrateBlock());
+  it.each([HOSTED_FILE, SELF_HOSTED_FILE])('%s builds target migrate of this repo Dockerfile and names no image of its own', (file) => {
+    const block = code(migrateBlock(file));
     expect(block).toMatch(/^ {4}build:\n {6}context: \.\n {6}dockerfile: Dockerfile\n {6}target: migrate\n/m);
     // `image: node:20-slim` was the old step: a stock image with nothing of the lockfile in it.
     expect(block).not.toMatch(/^ {4}image:/m);
   });
 
-  it('runs the CLI of the image: no version pin, no npx, no fetch at run time', () => {
-    const block = code(migrateBlock());
+  it.each([HOSTED_FILE, SELF_HOSTED_FILE])('%s runs the CLI of the image: no version pin, no npx, no fetch at run time', (file) => {
+    const block = code(migrateBlock(file));
     expect(block).not.toMatch(/prisma@/);
     expect(block).not.toMatch(/\bnpx\b/);
     expect(block).not.toMatch(/\bnpm\b/);
@@ -75,6 +76,28 @@ describe('migrate service uses the repo build', () => {
     expect((networks as RegExpMatchArray)[1].trim().split('\n').map((l) => l.replace(/^\s*-\s*/, ''))).toEqual([
       'db-internal',
     ]);
+  });
+
+  it('the self-hosting file runs the same commands as the hosted one, and neither accepts data loss', () => {
+    const command = (file: string) => {
+      const match = code(migrateBlock(file)).match(/^ {4}command:\n((?: {6}.*\n)+)/m);
+      expect(match, `${file} migrate has a command`).not.toBeNull();
+      return (match as RegExpMatchArray)[1];
+    };
+    expect(command(SELF_HOSTED_FILE)).toBe(command(HOSTED_FILE));
+    for (const file of [HOSTED_FILE, SELF_HOSTED_FILE]) {
+      expect(command(file), file).not.toContain('--accept-data-loss');
+    }
+  });
+
+  it('the self-hosting one stays out of a plain up, waits for a healthy database and requires POSTGRES_PASSWORD', () => {
+    const block = code(migrateBlock(SELF_HOSTED_FILE));
+    expect(block).toMatch(/^ {4}profiles: \["tools"\]$/m);
+    expect(block).toMatch(/^ {4}depends_on:\n {6}db:\n {8}condition: service_healthy$/m);
+    // `:?` fails on an unset or empty value; a `:-` default would connect with a guess.
+    expect(block).toMatch(/^ {6}DATABASE_URL: postgresql:\/\/depsight:\$\{POSTGRES_PASSWORD:\?[^}]*\}@db:5432\/depsight$/m);
+    // No second source for the password: a `.env` loaded into the container could carry one.
+    expect(block).not.toMatch(/env_file|PGPASSWORD/);
   });
 
   // The relay's own post-pull build is a plain `build` (a profile-scoped service is skipped) and

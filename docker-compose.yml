@@ -2,7 +2,8 @@
 # published on 127.0.0.1:3000 and the database on 127.0.0.1:5432 (both loopback only). Before
 # exposing the host, follow docs/configuration.md (Self-hosting): set POSTGRES_PASSWORD, run a
 # reverse proxy on this host in front of port 3000, set WEBHOOK_TRUSTED_PROXY_HOPS (this file defaults it
-# to 0, no trusted proxy), and apply the schema yourself (this file has no migrate service).
+# to 0, no trusted proxy). `make prod` applies the schema with the `migrate` service below before it
+# starts the app; a plain `docker compose up` does not, so apply it yourself then.
 # docker-compose.traefik.yml is the hosted instance's file, with its hostnames; see
 # "Which compose file" in the same chapter.
 # Do not run the dev stack (docker-compose.dev.yml) from the same checkout: the dev file has
@@ -100,6 +101,35 @@ services:
     restart: unless-stopped
     # CPU cap: one core, as for app; a busy plan must not hold every core of the host.
     cpus: 1.0
+    mem_limit: 512m
+    logging: *default-logging
+
+  # One-shot schema apply, run by `make prod` with
+  # `docker compose -f docker-compose.yml run --rm -T --build migrate`. The profile keeps `up` and
+  # `build` from starting or building it. It is the `migrate` stage of this repo's Dockerfile, built
+  # from the same checkout as the app image, and runs the same commands as the `migrate` service of
+  # docker-compose.traefik.yml. No --accept-data-loss: a schema change that would lose data is
+  # refused and the command exits non-zero.
+  migrate:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrate
+    working_dir: /app
+    environment:
+      HOME: /tmp
+      DATABASE_URL: postgresql://depsight:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (an existing database keeps its current password, depsight if you never changed it)}@db:5432/depsight
+    command:
+      - sh
+      - -c
+      - >-
+        prisma db execute --file prisma/pre-push/advisory-unique-key.sql --schema=prisma/schema.prisma
+        && prisma db push --skip-generate --schema=prisma/schema.prisma
+    depends_on:
+      db:
+        condition: service_healthy
+    # One-shot: the guard's CPU rule holds app and the database services, not this one.
     mem_limit: 512m
     logging: *default-logging
 

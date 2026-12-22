@@ -356,8 +356,8 @@ function checkOperations(file, cfg) {
 //
 // requireInternalNetworks differs per file: the hosted file's db publishes nothing and is
 // reached only by app and migrate over db-internal, so all its networks must be internal.
-// docker-compose.yml (no migrate service: the schema is applied from the host) and the dev
-// file (host-side Prisma and database tests, see CONTRIBUTING.md) publish the db port on
+// docker-compose.yml (its schema can also be applied from the host) and the dev file
+// (host-side Prisma and database tests, see CONTRIBUTING.md) publish the db port on
 // loopback, so their db stays on the default network, which is not internal.
 //
 // Not covered (known gaps; docs/configuration.md and CHANGELOG.md carry the same list):
@@ -629,9 +629,9 @@ function checkProd(file) {
     }
   }
 
-  // The app, and in the hosted file the migrate service, set DATABASE_URL here: without
-  // it the app takes one from .env (env_file), which the password check below never sees.
-  for (const name of file === HOSTED_FILE ? ['app', 'migrate'] : ['app']) {
+  // The app and the migrate service set DATABASE_URL here: without it the app takes one
+  // from .env (env_file), which the password check below never sees.
+  for (const name of ['app', 'migrate']) {
     if (!cfg.services[name]) fail(file, `needs a ${name} service`);
     else if (databaseUrl(cfg.services[name]) === undefined) {
       fail(file, `${name} sets no DATABASE_URL`);

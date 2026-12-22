@@ -26,6 +26,7 @@ DC_PROD = docker compose -f docker-compose.yml
 # for the rare case you mean it: `make prod FORCE=1`; a FORCE in the shell environment is
 # ignored. The same variable is passed on to backup.sh and restore.sh. Recovery after a make
 # prod on the hosted host: docker compose -f docker-compose.traefik.yml up -d
+# With FORCE, make prod also runs its schema step against the database of that stack.
 GUARD_PROD = scripts/check-running-stack.sh --other-prod docker-compose.traefik.yml docker-compose.yml
 ifeq ($(origin FORCE),command line)
 ifneq ($(filter 1 yes,$(FORCE)),)
@@ -61,9 +62,20 @@ dev-clean: ## Stop dev environment and remove volumes
 
 # ── Production (Docker) ─────────────────────────────────────────────
 
-prod: ## Build and start production containers (self-hosting file; refuses on the hosted host, see FORCE=1)
+# The order matters. The app image is built first, so a failing build changes neither the database
+# schema nor the running app. Then the one-shot migrate service of docker-compose.yml applies the
+# schema of this checkout (--build: `run` alone would reuse an older image; -T: the Prisma CLI must
+# never ask a question at a terminal); a refused schema change stops here and the running app is not
+# replaced. Last the app starts and --wait fails the target when it exits or turns unhealthy.
+# --force-recreate: Docker keeps the unhealthy mark of an unchanged container, so without it a rerun
+# after the cause was fixed would fail at once.
+# < /dev/null: compose itself can ask at a terminal, for example to recreate a volume whose
+# configuration changed, which deletes its data. With no input to read it keeps the default, no.
+prod: ## Build, apply the schema and start production (self-hosting file; refuses on the hosted host, see FORCE=1)
 	$(GUARD_PROD)
-	$(DC_PROD) up --build -d
+	$(DC_PROD) build app
+	$(DC_PROD) run --rm -T --build migrate < /dev/null
+	$(DC_PROD) up -d --wait --force-recreate app < /dev/null
 
 prod-down: ## Stop production containers (self-hosting file; refuses on the hosted host, see FORCE=1)
 	$(GUARD_PROD)
