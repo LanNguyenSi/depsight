@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-22T17:36:42Z, re-stamp of `credentials-and-trust-boundaries.md`, `cve-channel-merge-and-scores.md`, `dependency-age-scanning.md`, `mcp-vs-web-api.md`, `policy-rule-evaluation.md`, `pr-scan-semantics.md`, `rescan-and-staleness.md`, `severity-signals.md` after the CVE scan got Packagist as a third advisory source: the merge and scan documents name it with its identity rule and limits; the others were checked for statements that count or list the sources of advisories and needed no change.
 - 2026-12-22T15:39:55Z, re-verified after `docs/configuration.md` described the `db` image as pinned by tag and digest in the Postgres upgrade section (`rescan-and-staleness.md`): the cited `SCAN_INTERVAL_MINUTES` row did not change.
 - 2026-12-22T14:06:08Z, re-verified after the backup section of `docs/configuration.md` described the schema step of `make restore-selfhost` (`rescan-and-staleness.md`): the cited `SCAN_INTERVAL_MINUTES` row did not change.
 - 2026-12-22T13:53:41Z, re-verified after `scripts/backup.sh` gained a check mode and the backup section of `docs/configuration.md` describes it (`rescan-and-staleness.md`): the cited `SCAN_INTERVAL_MINUTES` row did not change.
