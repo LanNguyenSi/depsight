@@ -1284,16 +1284,27 @@ describeIfCompose('check-compose-isolation guard', () => {
     });
   });
 
+  describe('a production file without a migrate service', () => {
+    it.each([PLAIN, HOSTED])('is reported for %s', (file) => {
+      const result = runGuard(
+        fixture(file, (text) => text.replace(/^  migrate:\n(?:(?: {4}.*)?\n)+/m, '')),
+      );
+      expectFailure(result, file, ['needs a migrate service']);
+    });
+  });
+
   // A list-form `- DATABASE_URL` (or a map-form `DATABASE_URL:`) whose shell variable is
   // unset resolves to null. That is "sets no DATABASE_URL", not a crash and not a URL.
   describe('a null DATABASE_URL', () => {
-    it('is reported as unset for the app in docker-compose.yml', () => {
+    it('is reported as unset for the app and migrate in docker-compose.yml', () => {
       const result = runGuard(
         fixture(PLAIN, (text) =>
-          text.replace(/      - DATABASE_URL=postgresql[^\n]*\n/, '      - DATABASE_URL\n'),
+          text
+            .replace(/      - DATABASE_URL=postgresql[^\n]*\n/, '      - DATABASE_URL\n')
+            .replace(/      DATABASE_URL: postgresql[^\n]*\n/, '      DATABASE_URL:\n'),
         ),
       );
-      expectFailure(result, PLAIN, ['app sets no DATABASE_URL']);
+      expectFailure(result, PLAIN, ['app sets no DATABASE_URL', 'migrate sets no DATABASE_URL']);
       // No other message about a password: the null service is skipped by the password check.
       expect(result.stderr).not.toContain('DATABASE_URL does not come from');
     });

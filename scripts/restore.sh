@@ -39,9 +39,9 @@
 #      the database with its old content,
 #   7. runs the migrate service (RESTORE_MIGRATE_SERVICE), so a dump that predates a
 #      schema change gets the columns and tables the deployed code expects, exactly
-#      as every deploy does (`prisma db push`). The self-hosting docker-compose.yml has
-#      no migrate service: with RESTORE_MIGRATE_SERVICE empty this step is skipped and
-#      the script says so (apply the schema by hand, docs/configuration.md, Self-hosting),
+#      as every deploy does (`prisma db push`). `make restore-selfhost` sets
+#      RESTORE_MIGRATE_SERVICE empty: this step is skipped and the script says so (apply
+#      the schema afterwards, docs/configuration.md, Self-hosting),
 #   8. starts the app again, only after steps 6 and 7 succeeded. After a failure the
 #      app stays stopped on purpose: look at the error first.
 #
@@ -80,9 +80,9 @@
 #                            dump go (default: <repo>/backups)
 #   RESTORE_APP_SERVICE      service stopped during the restore (default: app; empty = leave alone)
 #   RESTORE_MIGRATE_SERVICE  one-shot schema service run after the restore (default: migrate,
-#                            the hosted file's service; set it empty for the self-hosting
-#                            docker-compose.yml, which has none: the step is skipped, the
-#                            script says so, and you apply the schema yourself)
+#                            the hosted file's service; `make restore-selfhost` sets it empty:
+#                            the step is skipped, the script says so, and you apply the
+#                            schema yourself)
 #   COMPOSE_GUARD_FORCE      set to 1 or yes to skip the check that the
 #                            stack was created from BACKUP_COMPOSE_FILE (for the rare
 #                            intended case only)
