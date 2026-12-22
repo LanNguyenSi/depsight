@@ -8,7 +8,7 @@ The deploy hook in `.relay.yml` applies the schema in `post_update`: it runs `do
 
 So after a rollback the instance runs the old release against the new schema. That state is only healthy when the old code works with the new schema.
 
-A self-hosted instance goes back by hand, and not with `make prod`, which would run the schema step of the older checkout: see "Going back to an older release" in [Self-hosting](configuration.md#self-hosting).
+A self-hosted instance goes back by hand, and not with `make prod`, which would run the schema step of the older checkout: see "Going back to an older release" in [Self-hosting](configuration.md#self-hosting). A restore there, `make restore-selfhost`, runs the schema step of the checkout too; when the dump is of a newer release than the checkout, skip it (see [Backup and restore on the self-hosting stack](configuration.md#backup-and-restore-on-the-self-hosting-stack)).
 
 ## Expand and contract for `prisma/schema.prisma`
 
@@ -59,7 +59,7 @@ The same pre-push SQL file hashes `ApiToken.token` in place (lowercase hex SHA-2
 
 - Forward fix: deploy a release that hashes (the normal path); the tokens keep working. This is also the fix after an automatic relay rollback that happened after the migrate step (a failed `prisma db push` or health check): the tokens answer 401 only until that forward deploy, nothing needs re-issuing.
 - Going back from the release that matches tokens by hash only to the one before it needs no data change: that release reads hashed rows too.
-- A row that still holds the raw value (a direct upgrade from before the hashing, or a restored older dump) answers 401 until the schema step has run: `make prod` on a self-host (it runs the step before it starts the new app) or `npm run db:push`, or the `migrate` service on the hosted path, which runs after the new code is up. Nothing needs re-issuing, the step hashes the rows in place.
+- A row that still holds the raw value (a direct upgrade from before the hashing, or a restored older dump) answers 401 until the schema step has run: `make prod` on a self-host (it runs the step before it starts the new app; `make restore-selfhost` runs it after a restore) or `npm run db:push`, or the `migrate` service on the hosted path, which runs after the new code is up. Nothing needs re-issuing, the step hashes the rows in place.
 - Intentional downgrade to a release from before the hashing: re-issue the tokens afterwards (Settings, or `scripts/mint-api-token.ts`) and update the agents that use them.
 
 ## Checklist for a pull request that touches `prisma/schema.prisma`

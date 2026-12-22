@@ -39,9 +39,10 @@
 #      the database with its old content,
 #   7. runs the migrate service (RESTORE_MIGRATE_SERVICE), so a dump that predates a
 #      schema change gets the columns and tables the deployed code expects, exactly
-#      as every deploy does (`prisma db push`). `make restore-selfhost` sets
-#      RESTORE_MIGRATE_SERVICE empty: this step is skipped and the script says so (apply
-#      the schema afterwards, docs/configuration.md, Self-hosting),
+#      as every deploy does (`prisma db push`). `make restore-selfhost` runs it too, on
+#      docker-compose.yml. With RESTORE_MIGRATE_SERVICE empty this step is skipped and the
+#      script says so (when to do that: docs/configuration.md, Backup and restore on the
+#      self-hosting stack),
 #   8. starts the app again, only after steps 6 and 7 succeeded. After a failure the
 #      app stays stopped on purpose: look at the error first.
 #
@@ -80,9 +81,8 @@
 #                            dump go (default: <repo>/backups)
 #   RESTORE_APP_SERVICE      service stopped during the restore (default: app; empty = leave alone)
 #   RESTORE_MIGRATE_SERVICE  one-shot schema service run after the restore (default: migrate,
-#                            the hosted file's service; `make restore-selfhost` sets it empty:
-#                            the step is skipped, the script says so, and you apply the
-#                            schema yourself)
+#                            a service of both compose files; empty = the step is skipped,
+#                            the script says so, and the schema stays as the dump has it)
 #   COMPOSE_GUARD_FORCE      set to 1 or yes to skip the check that the
 #                            stack was created from BACKUP_COMPOSE_FILE (for the rare
 #                            intended case only)
@@ -540,7 +540,9 @@ if [ -n "$MIGRATE_SERVICE" ]; then
   echo "restore: applying the current schema ($MIGRATE_SERVICE)"
   if ! "${DC[@]}" run --rm -T --build "$MIGRATE_SERVICE"; then
     echo "restore: the dump is restored, but the $MIGRATE_SERVICE step (image build or schema push) failed; see the output above (a dump taken from newer code than the deployed code is one example)." >&2
-    [ "$stopped_app" -eq 0 ] || echo "restore: $APP_SERVICE is still stopped; after fixing it run: $start_hint" >&2
+    [ "$stopped_app" -eq 0 ] || echo "restore: $APP_SERVICE is still stopped" >&2
+    echo "restore: after fixing it apply the schema with: $migrate_hint" >&2
+    [ -z "$APP_SERVICE" ] || echo "restore: then start the app with: $start_hint (docs/configuration.md, Backup and restore)" >&2
     exit 4
   fi
 else

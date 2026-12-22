@@ -366,13 +366,24 @@ no_tmp_left() {
   fi
 }
 
-# (q) the migrate step fails: exit 4, app stays stopped, no start call
+# (q) the migrate step fails: exit 4, app stays stopped, no start call. The output names the
+# schema command and then the start command, also when the app was not running before the
+# restore; with no app service there is no start command
 {
-  run_restore FAKE_MIGRATE_FAIL=1 -- --yes "$DUMP"
-  if [ "$rc" -eq 4 ] && ! grep -q ' start app' "$FAKE_DOCKER_LOG" && grep -q "still stopped" <<< "$out_text"; then
-    pass "(q) migrate failure -> exit 4, app left stopped"
+  migrate_cmd="apply the schema with: docker compose -f $COMPOSE_FILE run --rm -T --build migrate"
+  start_cmd="then start the app with: docker compose -f $COMPOSE_FILE start app"
+  run_restore FAKE_MIGRATE_FAIL=1 -- --yes "$DUMP"; r1=$rc; o1="$out_text"
+  s1=0; grep -q ' start app' "$FAKE_DOCKER_LOG" && s1=1
+  run_restore FAKE_MIGRATE_FAIL=1 FAKE_RUNNING=db -- --yes "$DUMP"; r2=$rc; o2="$out_text"
+  run_restore FAKE_MIGRATE_FAIL=1 RESTORE_APP_SERVICE= -- --yes "$DUMP"; r3=$rc; o3="$out_text"
+  if [ "$r1$r2$r3" = 444 ] && [ "$s1" = 0 ] \
+    && grep -q "the dump is restored" <<< "$o1" && grep -q "still stopped" <<< "$o1" \
+    && grep -qF "$migrate_cmd" <<< "$o1" && grep -qF "$start_cmd" <<< "$o1" \
+    && ! grep -q "still stopped" <<< "$o2" && grep -qF "$migrate_cmd" <<< "$o2" && grep -qF "$start_cmd" <<< "$o2" \
+    && grep -qF "$migrate_cmd" <<< "$o3" && ! grep -q "start the app" <<< "$o3"; then
+    pass "(q) migrate failure -> exit 4, app left stopped, the schema and start commands named"
   else
-    fail "(q) migrate failure: rc=$rc"
+    fail "(q) migrate failure: rc=$r1/$r2/$r3 started=$s1 // $o1 // $o2 // $o3"
   fi
 }
 
@@ -979,8 +990,8 @@ REAL_LOAD='*ON_ERROR_STOP=1 -U depsight -d depsight'
   fi
 }
 
-# (sh1) skipping the migrate step is announced: an empty RESTORE_MIGRATE_SERVICE (what
-# make restore-selfhost passes) prints the skip and the way
+# (sh1) skipping the migrate step is announced: an empty RESTORE_MIGRATE_SERVICE (the skip
+# call of make restore-selfhost) prints the skip and the way
 # to apply the schema; unset (migrate runs) and a named service print nothing of it
 {
   run_restore RESTORE_MIGRATE_SERVICE= -- --yes "$DUMP"; r1=$rc; o1="$out_text"

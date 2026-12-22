@@ -13,8 +13,8 @@
 # release's table (with a foreign key into a dumped table) and a row written after the
 # dump were added: both must be gone afterwards, the pre-restore dump must hold them,
 # and `prisma db push` must find the schema in sync. Then:
-#   - the restore modes of the docs and the Makefile (hosted with the migrate step,
-#     self-hosting without it, each with and without the pre-restore dump), for a dump
+#   - the restore modes of the docs and the Makefile (with the migrate step, the default
+#     of both stacks, and with it skipped, each with and without the pre-restore dump), for a dump
 #     with and one without --clean;
 #   - a second source database with the awkward content of tests/fixtures/restore-drill-rich.sql;
 #   - a data-only dump and a --create dump (both refused: restore.sh resets the public
@@ -120,7 +120,7 @@ scratch_count() { sql postgres "SELECT count(*) FROM pg_database WHERE datname L
 tags_count() { "$REAL_DOCKER" exec "$DRILL_PG_CONTAINER" sh -c 'ls /tmp/restore-*.tags 2> /dev/null | wc -l' | tr -d ' '; }
 fresh_db() { sql postgres "DROP DATABASE IF EXISTS $1" > /dev/null; sql postgres "CREATE DATABASE $1 OWNER depsight" > /dev/null; }
 # drill_restore <database> <dump> [restore.sh options]: runs the real restore.sh through
-# the shim, self-hosting form (no app, no migrate step) unless DRILL_MIGRATE_URL is set;
+# the shim, without an app and with the migrate step skipped unless DRILL_MIGRATE_URL is set;
 # sets rc, keeps its stderr in $WORK/last.err
 drill_restore() {
   local db="$1" f="$2" migrate=''
@@ -317,19 +317,19 @@ for setting in "standard_conforming_strings = off" "client_encoding = 'SJIS'"; d
   expect "database with $setting: the database dumps like the source" "$(fingerprint "$DST_DB")" "$src_fp"
 done
 
-echo "drill: the restore modes (hosted with migrate, self-hosting without; with and without the pre-restore dump), for a dump with and without --clean"
+echo "drill: the restore modes (with the migrate step, with it skipped; with and without the pre-restore dump), for a dump with and without --clean"
 "$REAL_DOCKER" exec -i "$DRILL_PG_CONTAINER" pg_dump -U depsight "$SRC_DB" > "$WORK/plain.sql"
 ! grep -q '^DROP TABLE' "$WORK/plain.sql" || fail "the dump without --clean has DROP statements"
 for kind in clean plain; do
   case "$kind" in clean) f="$WORK/first.sql" ;; plain) f="$WORK/plain.sql" ;; esac
-  for mode in hosted-pre hosted-nopre selfhost-pre selfhost-nopre; do
+  for mode in migrate-pre migrate-nopre skip-pre skip-nopre; do
     add_newer_state
     opts=(); case "$mode" in *-nopre) opts=(--no-pre-backup) ;; esac
-    case "$mode" in hosted-*) export DRILL_MIGRATE_URL="$DST_URL" ;; *) unset DRILL_MIGRATE_URL ;; esac
+    case "$mode" in migrate-*) export DRILL_MIGRATE_URL="$DST_URL" ;; *) unset DRILL_MIGRATE_URL ;; esac
     drill_restore "$DST_DB" "$f" ${opts[@]+"${opts[@]}"}
     unset DRILL_MIGRATE_URL
     [ "$rc" -eq 0 ] || fail "mode $kind/$mode: exit $rc: $(cat "$WORK/last.err")"
-    case "$mode" in hosted-*) grep -q 'applying the current schema (migrate)' "$WORK/last.out" || fail "mode $kind/$mode: no migrate step" ;;
+    case "$mode" in migrate-*) grep -q 'applying the current schema (migrate)' "$WORK/last.out" || fail "mode $kind/$mode: no migrate step" ;;
       *) grep -q 'schema step skipped' "$WORK/last.out" || fail "mode $kind/$mode: the migrate step was not skipped" ;; esac
     n_pre="$(find "$WORK/backups" -maxdepth 1 -name 'depsight-*.sql' | wc -l | tr -d ' ')"
     case "$mode" in *-nopre) expect "mode $kind/$mode pre-restore dumps" "$n_pre" 0 ;; *) expect "mode $kind/$mode pre-restore dumps" "$n_pre" 1 ;; esac
@@ -374,7 +374,7 @@ for f in data-only create; do
 done
 
 # The corpus. Each case puts a shape (a printf format) into the first dump, right before its
-# completion marker, and restores that into DST_DB (self-hosting form, no pre-restore dump).
+# completion marker, and restores that into DST_DB (migrate step skipped, no pre-restore dump).
 # refused: restore.sh exits non-zero, DST_DB dumps exactly as before, no scratch database
 # is left. loads_same: exit 0 and DST_DB dumps like the source. loads_check: exit 0 and a
 # query gives the expected value. The case ids of the stub tests that the earlier line
