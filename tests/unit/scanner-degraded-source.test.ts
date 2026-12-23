@@ -772,6 +772,9 @@ describe('Packagist source', () => {
     expect(reasonOf()).toBe(RANGE);
   });
 
+  const REPOSITORY_PAGE = 'https://github.com/acme/lib/security/advisories/GHSA-link-link-link';
+  const GITHUB_ONLY = [{ name: 'GitHub', remoteId: 'GHSA-main-main-main' }];
+
   // [what the record holds, its fields, the columns that differ from ROW, the reason]
   it.each([
     ['no title', { title: undefined }, { summary: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
@@ -814,6 +817,79 @@ describe('Packagist source', () => {
     ['no GHSA id', { sources: [] }, { ghsaId: 'PKSA-aaaa-bbbb-cccc' }, null],
     ['a GHSA id with a NUL byte', { sources: [{ name: 'GitHub', remoteId: 'GHSA-main-main-main\u0000' }] }, { ghsaId: 'PKSA-aaaa-bbbb-cccc' }, null],
     ['a GHSA id as remoteId only', { sources: [], remoteId: 'GHSA-only-only-only' }, { ghsaId: 'GHSA-only-only-only' }, null],
+    // Without a CVE and a repository id, the advisory page the record links says which id is its own.
+    ...(
+      [
+        ['a repository advisory page of another id', REPOSITORY_PAGE, 'GHSA-link-link-link'],
+        ['a database advisory page of another id', 'https://github.com/advisories/GHSA-link-link-link', 'GHSA-link-link-link'],
+        ['an advisory page over http', 'http://github.com/advisories/GHSA-link-link-link', 'GHSA-main-main-main'],
+        ['an advisory page of another host', 'https://example.org/advisories/GHSA-link-link-link', 'GHSA-main-main-main'],
+        ['a GitHub page that is no advisory page', 'https://github.com/acme/lib/issues/GHSA-link-link-link', 'GHSA-main-main-main'],
+        ['a page below an advisory page', `${REPOSITORY_PAGE}/more`, 'GHSA-main-main-main'],
+        ['an advisory page in a query', `https://example.org/?to=${REPOSITORY_PAGE}`, 'GHSA-main-main-main'],
+        [
+          'an advisory path in the query of a github.com page',
+          'https://github.com/login?return_to=/acme/lib/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
+        [
+          'an advisory path in a query that starts in the owner part',
+          'https://github.com/login?return_to=/lib/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
+        [
+          'an advisory path in a query that starts in the repository part',
+          'https://github.com/acme/lib?to=/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
+        [
+          'an advisory path below a page of the repository',
+          'https://github.com/acme/lib/tree/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
+      ] as const
+    ).map(([name, link, ghsaId]) => [
+      `only a GitHub id, no CVE and ${name}`,
+      { cve: null, sources: GITHUB_ONLY, link },
+      { cveId: null, ghsaId, url: link },
+      null,
+    ]),
+    [
+      'only a GitHub id, no CVE and a space before the advisory link',
+      { cve: null, sources: GITHUB_ONLY, link: ` ${REPOSITORY_PAGE}` },
+      { cveId: null, ghsaId: 'GHSA-link-link-link', url: REPOSITORY_PAGE },
+      null,
+    ],
+    [
+      'only a GitHub id, a CVE that is none and a link to another advisory',
+      { cve: 'CVE-x', sources: GITHUB_ONLY, link: REPOSITORY_PAGE },
+      { cveId: null, ghsaId: 'GHSA-link-link-link', url: REPOSITORY_PAGE },
+      FIELD,
+    ],
+    [
+      'a CVE, only a GitHub id and a link to another advisory',
+      { sources: GITHUB_ONLY, link: REPOSITORY_PAGE },
+      { url: REPOSITORY_PAGE },
+      null,
+    ],
+    [
+      'a repository id, no CVE and a link to another advisory',
+      { cve: null, link: REPOSITORY_PAGE },
+      { cveId: null, ghsaId: 'GHSA-repo-repo-repo', url: REPOSITORY_PAGE },
+      null,
+    ],
+    [
+      'no listed GHSA id and a link to an advisory',
+      { cve: null, sources: [], link: REPOSITORY_PAGE },
+      { cveId: null, ghsaId: 'PKSA-aaaa-bbbb-cccc', url: REPOSITORY_PAGE },
+      null,
+    ],
+    [
+      'a GHSA id as remoteId only and a link to another advisory',
+      { cve: null, sources: [], remoteId: 'GHSA-only-only-only', link: REPOSITORY_PAGE },
+      { cveId: null, ghsaId: 'GHSA-only-only-only', url: REPOSITORY_PAGE },
+      null,
+    ],
   ] as Array<[string, Record<string, unknown>, Record<string, unknown>, string | null]>)(
     'a record with %s is stored as a row the database takes',
     async (_name, fields, columns, reason) => {
@@ -857,25 +933,38 @@ describe('Packagist source', () => {
     expectSuccess('cve');
   });
 
-  it('a GitHub id another advisory holds does not drop the finding', async () => {
+  const LINKED = {
+    ...byId('PKSA-a', 'high', ONE, null),
+    link: `https://github.com/advisories/${THREE}`,
+  };
+
+  // [the case, the record, the source that reports an id, that id, the rows]
+  it.each([
+    ['Dependabot reports the GitHub id another advisory holds', byId('PKSA-a', 'high', ONE, TWO), 'dependabot', ONE, [['dependabot', ONE], ['packagist', TWO]]],
+    ['Dependabot reports the listed id of a record that links another', LINKED, 'dependabot', ONE, [['dependabot', ONE], ['packagist', THREE]]],
+    ['Dependabot reports the linked id', LINKED, 'dependabot', THREE, [['dependabot', THREE]]],
+    ['OSV reports the listed id of a record that links another', LINKED, 'osv', ONE, [['osv', ONE], ['packagist', THREE]]],
+    ['OSV reports the linked id', LINKED, 'osv', THREE, [['osv', THREE]]],
+  ] as const)('a finding is dropped for its own id alone: %s', async (_name, advisory, source, id, rows) => {
     seedHealthyAtT1();
-    setGitHub({
-      ...PHP_REPO,
-      dependabot: [
-        {
-          security_advisory: { ghsa_id: ONE, severity: 'high', summary: 's' },
-          security_vulnerability: { package: { name: 'acme/lib', ecosystem: 'composer' } },
-        },
-      ],
+    const alert = {
+      security_advisory: { ghsa_id: id, severity: 'high', summary: 's' },
+      security_vulnerability: { package: { name: 'acme/lib', ecosystem: 'composer' } },
+    };
+    setGitHub({ ...PHP_REPO, ...(source === 'dependabot' ? { dependabot: [alert] } : {}) });
+    setFetch({
+      ...(source === 'osv'
+        ? {
+            querybatch: jsonResponse({ results: [{ vulns: [{ id }] }] }),
+            vulnDetail: jsonResponse({ id, aliases: [] }),
+          }
+        : {}),
+      packagist: answer({ 'acme/lib': [advisory] }),
     });
-    setFetch({ packagist: answer({ 'acme/lib': [byId('PKSA-a', 'high', ONE, TWO)] }) });
 
     await runners.cve();
 
-    expect(store.advisories.map((row) => [row.source, row.ghsaId])).toEqual([
-      ['dependabot', ONE],
-      ['packagist', TWO],
-    ]);
+    expect(store.advisories.map((row) => [row.source, row.ghsaId])).toEqual(rows);
   });
 
   it('an answer that writes the name in capitals is read', async () => {

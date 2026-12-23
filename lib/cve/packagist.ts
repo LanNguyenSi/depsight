@@ -51,6 +51,8 @@ const WORK_LABEL = 'Packagist advisories';
 
 const ADVISORY_ID = /^[A-Za-z0-9-]{1,64}$/;
 const GHSA_ID = /^GHSA(-[0-9a-z]{4}){3}$/;
+/** A GitHub advisory page, of a repository or of the database, as a whole link. */
+const ADVISORY_PAGE = /^https:\/\/github\.com\/(?:[^/?#]+\/[^/?#]+\/security\/)?advisories\/([^/?#]+)$/;
 const CVE_ID = /^CVE-\d{4}-\d{4,19}$/;
 /** `2012-11-29 00:00:00`, in UTC. */
 const REPORTED_AT = /^([1-9]\d{3}-\d\d-\d\d) (\d\d:\d\d:\d\d)$/;
@@ -149,7 +151,10 @@ function readRecord(value: unknown, name: string): { record: AdvisoryRecord | nu
     listed.map((source) => (source?.name === sourceName ? ghsaIdOf(source.remoteId) : null)).find(Boolean);
   const github = idOf('GitHub');
   const repository = idOf('GitHubRepository');
-  const ownId = (cveId ? (github ?? repository) : (repository ?? github)) ?? ghsaIdOf(remoteId);
+  // With neither a CVE nor a repository id, a link to the page of another
+  // advisory says that the listed GitHub id is not the one of this record.
+  const linked = !cveId && !repository && github ? ghsaIdOf(ADVISORY_PAGE.exec(url)?.[1]) : null;
+  const ownId = linked ?? (cveId ? (github ?? repository) : (repository ?? github)) ?? ghsaIdOf(remoteId);
 
   const faulty =
     !text ||

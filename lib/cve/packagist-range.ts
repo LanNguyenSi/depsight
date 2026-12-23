@@ -22,7 +22,8 @@ export type PackagistRangeMatch =
   | {
       status: 'affected';
       /**
-       * The whole contiguous run that holds the version, as `>=a <b`. For
+       * The whole contiguous run that holds the version, as `>=a <b`, together
+       * with the runs that continue it at a first patch level (`shownRun`). For
        * display, not to be parsed again.
        */
       vulnerableRange: string;
@@ -368,6 +369,40 @@ function rangeText({ lower, upper }: Range): string {
   return parts.join(' ') || '*';
 }
 
+/** Whether the upper end of a run is not after its lower end, so it holds no version. */
+function isEmpty({ lower, upper }: Range): boolean {
+  if (!lower || !upper) return false;
+  const order = compareVersions(upper.version, lower.version);
+  return order < 0 || (order === 0 && !(lower.inclusive && upper.inclusive));
+}
+
+/**
+ * Whether `after` starts at the first patch level of the version `before` ends
+ * at, both inclusive (`<=2.4.5`, then `>=2.4.5-p1`). An empty run continues
+ * nothing and is continued by nothing.
+ */
+function continuesAtPatch(before: Range, after: Range): boolean {
+  if (isEmpty(before) || isEmpty(after)) return false;
+  const [{ upper }, { lower }] = [before, after];
+  if (!upper?.inclusive || !lower?.inclusive) return false;
+  return compareVersions(lower.version, [...upper.version, 'p', '1']) === 0;
+}
+
+/**
+ * The run at `at` as a range shows it: together with the runs before and after
+ * it that continue at a first patch level. Only for display: the versions
+ * between two such runs stay not affected. A chain that ends inclusively names
+ * no version that ends it, so the run is shown alone.
+ */
+function shownRun(runs: Range[], at: number): Range {
+  let first = at;
+  while (first > 0 && continuesAtPatch(runs[first - 1], runs[first])) first--;
+  let last = at;
+  while (last + 1 < runs.length && continuesAtPatch(runs[last], runs[last + 1])) last++;
+  const { upper } = runs[last];
+  return upper?.inclusive ? runs[at] : { lower: runs[first].lower, upper };
+}
+
 /** The written, exclusive upper end of a run, unless that release is affected. */
 function fixedVersionOf({ upper }: Range, runs: Range[]): string | null {
   if (!upper || upper.inclusive) return null;
@@ -396,12 +431,13 @@ export function matchParsedRange(
   installed: Version,
   runs: Range[],
 ): Exclude<PackagistRangeMatch, { status: 'unreadable' }> {
-  const run = runs.find((candidate) => contains(candidate, installed));
-  if (!run) return { status: 'not-affected' };
+  const at = runs.findIndex((candidate) => contains(candidate, installed));
+  if (at === -1) return { status: 'not-affected' };
+  const shown = shownRun(runs, at);
   return {
     status: 'affected',
-    vulnerableRange: rangeText(run),
-    fixedVersion: fixedVersionOf(run, runs),
+    vulnerableRange: rangeText(shown),
+    fixedVersion: fixedVersionOf(shown, runs),
   };
 }
 
