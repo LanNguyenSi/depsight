@@ -772,10 +772,10 @@ describe('Packagist source', () => {
     expect(reasonOf()).toBe(RANGE);
   });
 
-  // [what the record holds, its fields, the columns that differ from ROW, the reason]
   const REPOSITORY_PAGE = 'https://github.com/acme/lib/security/advisories/GHSA-link-link-link';
   const GITHUB_ONLY = [{ name: 'GitHub', remoteId: 'GHSA-main-main-main' }];
 
+  // [what the record holds, its fields, the columns that differ from ROW, the reason]
   it.each([
     ['no title', { title: undefined }, { summary: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
     ['an empty title', { title: '' }, { summary: 'PKSA-aaaa-bbbb-cccc' }, FIELD],
@@ -827,6 +827,11 @@ describe('Packagist source', () => {
         ['a GitHub page that is no advisory page', 'https://github.com/acme/lib/issues/GHSA-link-link-link', 'GHSA-main-main-main'],
         ['a page below an advisory page', `${REPOSITORY_PAGE}/more`, 'GHSA-main-main-main'],
         ['an advisory page in a query', `https://example.org/?to=${REPOSITORY_PAGE}`, 'GHSA-main-main-main'],
+        [
+          'an advisory path in the query of a github.com page',
+          'https://github.com/login?return_to=/acme/lib/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
       ] as const
     ).map(([name, link, ghsaId]) => [
       `only a GitHub id, no CVE and ${name}`,
@@ -834,6 +839,18 @@ describe('Packagist source', () => {
       { cveId: null, ghsaId, url: link },
       null,
     ]),
+    [
+      'only a GitHub id, no CVE and a space before the advisory link',
+      { cve: null, sources: GITHUB_ONLY, link: ` ${REPOSITORY_PAGE}` },
+      { cveId: null, ghsaId: 'GHSA-link-link-link', url: REPOSITORY_PAGE },
+      null,
+    ],
+    [
+      'only a GitHub id, a CVE that is none and a link to another advisory',
+      { cve: 'CVE-x', sources: GITHUB_ONLY, link: REPOSITORY_PAGE },
+      { cveId: null, ghsaId: 'GHSA-link-link-link', url: REPOSITORY_PAGE },
+      FIELD,
+    ],
     [
       'a CVE, only a GitHub id and a link to another advisory',
       { sources: GITHUB_ONLY, link: REPOSITORY_PAGE },

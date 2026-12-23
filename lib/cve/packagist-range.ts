@@ -369,11 +369,21 @@ function rangeText({ lower, upper }: Range): string {
   return parts.join(' ') || '*';
 }
 
+/** Whether the upper end of a run is not after its lower end, so it holds no version. */
+function isEmpty({ lower, upper }: Range): boolean {
+  if (!lower || !upper) return false;
+  const order = compareVersions(upper.version, lower.version);
+  return order < 0 || (order === 0 && !(lower.inclusive && upper.inclusive));
+}
+
 /**
- * Whether `lower` starts at the first patch level of the version `upper` ends
- * at, both inclusive (`<=2.4.5`, then `>=2.4.5-p1`).
+ * Whether `after` starts at the first patch level of the version `before` ends
+ * at, both inclusive (`<=2.4.5`, then `>=2.4.5-p1`). An empty run continues
+ * nothing and is continued by nothing.
  */
-function continuesAtPatch(upper: End | null, lower: End | null): boolean {
+function continuesAtPatch(before: Range, after: Range): boolean {
+  if (isEmpty(before) || isEmpty(after)) return false;
+  const [{ upper }, { lower }] = [before, after];
   if (!upper?.inclusive || !lower?.inclusive) return false;
   return compareVersions(lower.version, [...upper.version, 'p', '1']) === 0;
 }
@@ -386,9 +396,9 @@ function continuesAtPatch(upper: End | null, lower: End | null): boolean {
  */
 function shownRun(runs: Range[], at: number): Range {
   let first = at;
-  while (first > 0 && continuesAtPatch(runs[first - 1].upper, runs[first].lower)) first--;
+  while (first > 0 && continuesAtPatch(runs[first - 1], runs[first])) first--;
   let last = at;
-  while (last + 1 < runs.length && continuesAtPatch(runs[last].upper, runs[last + 1].lower)) last++;
+  while (last + 1 < runs.length && continuesAtPatch(runs[last], runs[last + 1])) last++;
   const { upper } = runs[last];
   return upper?.inclusive ? runs[at] : { lower: runs[first].lower, upper };
 }

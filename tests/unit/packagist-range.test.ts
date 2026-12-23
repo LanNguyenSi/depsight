@@ -186,6 +186,16 @@ describe('matchPackagistRange names the whole contiguous run', () => {
     ['a start at the second patch level', '2.4.5', '=2.4.5|>=2.4.5-p2,<2.4.5-p8', '=2.4.5', null],
     ['the second patch level', '2.4.5-p2', '=2.4.5|>=2.4.5-p2,<2.4.5-p8', '>=2.4.5-p2 <2.4.5-p8', '2.4.5-p8'],
     ['a start after the first patch level', '2.4.5', '=2.4.5|>2.4.5-p1,<2.4.5-p8', '=2.4.5', null],
+    ['a start at patch level 0', '2.4.5', '=2.4.5|>=2.4.5-p0,<2.4.5-p8', '=2.4.5', null],
+    ['a part that ends before it starts', '2.4.5', '=2.4.5|>=2.4.5-p1,<2.4.0', '=2.4.5', null],
+    ['a part that ends where it starts', '2.4.5', '=2.4.5|>=2.4.5-p1,<2.4.5-p1', '=2.4.5', null],
+    [
+      'an empty part before the patch levels',
+      '2.4.5-p1',
+      '>=2.4.5-p0,<=2.4.5|>=2.4.5-p1,<2.4.5-p8',
+      '>=2.4.5-p1 <2.4.5-p8',
+      '2.4.5-p8',
+    ],
     [
       'an end before the release',
       '2.4.5-p1',

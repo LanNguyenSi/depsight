@@ -28,9 +28,9 @@ A complete list of what depsight does today, beyond the headline value props in 
   an id of the package's repository, whose link is a GitHub advisory page
   (`https://github.com/<owner>/<repo>/security/advisories/<id>` or
   `https://github.com/advisories/<id>`) naming another id than the one listed
-  for the GitHub Advisory Database, stands for the id of the link. Outside this
-  exception, a record that lists another advisory's id is still not added when
-  Dependabot or OSV reports that id. The finding is not added when Dependabot or
+  for the GitHub Advisory Database, stands for the id of the link. A record
+  whose own id under these rules belongs to another advisory is still not added
+  when Dependabot or OSV reports that id. The finding is not added when Dependabot or
   OSV already reports its id or the CVE for the package (Composer names match
   without regard to letter case). Two Packagist records become one only when
   they share the Packagist id or the CVE; records that share the GHSA id alone
