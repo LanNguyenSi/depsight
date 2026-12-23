@@ -832,6 +832,21 @@ describe('Packagist source', () => {
           'https://github.com/login?return_to=/acme/lib/security/advisories/GHSA-link-link-link',
           'GHSA-main-main-main',
         ],
+        [
+          'an advisory path in a query that starts in the owner part',
+          'https://github.com/login?return_to=/lib/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
+        [
+          'an advisory path in a query that starts in the repository part',
+          'https://github.com/acme/lib?to=/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
+        [
+          'an advisory path below a page of the repository',
+          'https://github.com/acme/lib/tree/security/advisories/GHSA-link-link-link',
+          'GHSA-main-main-main',
+        ],
       ] as const
     ).map(([name, link, ghsaId]) => [
       `only a GitHub id, no CVE and ${name}`,
