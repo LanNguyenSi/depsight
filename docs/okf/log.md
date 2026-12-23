@@ -2,6 +2,7 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-23T15:47:45Z, `rescan-and-staleness.md` lists `lib/cve/packagist.ts`, which it already cites for the Packagist lookup, as a source; its statements on the lookup were read against that file and hold.
 - 2026-12-23T12:30:18Z, re-stamp of `cve-channel-merge-and-scores.md`, `rescan-and-staleness.md`, `mcp-vs-web-api.md`, `policy-rule-evaluation.md` after a Packagist record whose link names another advisory takes the linked id, and the shown range joins a release with its patch levels. The merge page describes both; the other three only follow `docs/features.md` and moved lines.
 - 2026-12-22T17:36:42Z, re-stamp of `credentials-and-trust-boundaries.md`, `cve-channel-merge-and-scores.md`, `dependency-age-scanning.md`, `mcp-vs-web-api.md`, `policy-rule-evaluation.md`, `pr-scan-semantics.md`, `rescan-and-staleness.md`, `severity-signals.md` after the CVE scan got Packagist as a third advisory source: the merge and scan documents name it with its identity rule and limits; the others were checked for statements that count or list the sources of advisories and needed no change.
 - 2026-12-22T15:39:55Z, re-verified after `docs/configuration.md` described the `db` image as pinned by tag and digest in the Postgres upgrade section (`rescan-and-staleness.md`): the cited `SCAN_INTERVAL_MINUTES` row did not change.
