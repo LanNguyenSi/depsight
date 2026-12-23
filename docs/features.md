@@ -24,8 +24,14 @@ A complete list of what depsight does today, beyond the headline value props in 
   id listed for the GitHub Advisory Database and the one of the package's
   repository differ, the former counts for a record with a CVE and the latter
   for one without; a record that lists one of the two, or only names a GHSA id
-  as its own, has that one. The finding is not added when Dependabot or OSV
-  already reports that id or the CVE for the package (Composer names match
+  as its own, has that one. One exception: a record without a CVE and without
+  an id of the package's repository, whose link is a GitHub advisory page
+  (`https://github.com/<owner>/<repo>/security/advisories/<id>` or
+  `https://github.com/advisories/<id>`) naming another id than the one listed
+  for the GitHub Advisory Database, stands for the id of the link. Outside this
+  exception, a record that lists another advisory's id is still not added when
+  Dependabot or OSV reports that id. The finding is not added when Dependabot or
+  OSV already reports its id or the CVE for the package (Composer names match
   without regard to letter case). Two Packagist records become one only when
   they share the Packagist id or the CVE; records that share the GHSA id alone
   both stay, the more severe one under that id and the other under its
@@ -33,7 +39,12 @@ A complete list of what depsight does today, beyond the headline value props in 
   one, else the Packagist id.
   It links to the address Packagist gives when that is an `http(s)` URL, else to
   the advisory's Packagist page. When several installed versions of a package
-  are affected, the range and fixed version shown are those of the first. A
+  are affected, the range and fixed version shown are those of the first. The
+  range shown is the contiguous part of the affected range that holds the
+  version, taken together with the parts that continue it from a release to its
+  first patch release (`=2.4.5|>=2.4.5-p1,<2.4.5-p8` shows `>=2.4.5 <2.4.5-p8`,
+  fixed in 2.4.5-p8) unless the whole would end inclusively, which changes what
+  is shown and not which versions are affected. A
   version the range comparison does not read as a release gets no Packagist
   finding and does not mark the scan; branch versions such as `dev-main` are
   not collected at all. A request that fails, or an answer, record or affected

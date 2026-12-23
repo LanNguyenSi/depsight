@@ -107,6 +107,7 @@ describe('matchPackagistRange agrees with composer/semver', () => {
     ['a flag after -STABLE', '1.0.0-STABLE', '<=1.0.0-STABLE@RC', 'no'],
     ['two flags', '1.0', '1.0@dev@dev', 'yes'],
     ['<= at the computed end of a wildcard', '12.0.0-dev', '11.x,<=12-dev', 'no'],
+    ['patch level 0 before a range that starts at 1', '2.4.5-p0', '=2.4.5|>=2.4.5-p1,<2.4.5-p8', 'no'],
   ])('%s: %s in "%s": %s', (_, version, text, affected) => {
     expect(status(version, text)).toBe(affected === 'yes' ? 'affected' : 'not-affected');
   });
@@ -162,6 +163,38 @@ describe('matchPackagistRange names the whole contiguous run', () => {
     ['a written end before a computed one', '11.5', '<12|11.x', '<12', '12'],
     ['a computed AND a written end', '11.5', '11.x,<12', '>=11 <12', '12'],
     ['a written AND a computed end', '11.5', '<12,11.x', '>=11 <12', '12'],
+    // A release followed by its patch levels is shown as one range.
+    ['the first patch level follows', '2.4.5', '=2.4.5|>=2.4.5-p1,<2.4.5-p8', '>=2.4.5 <2.4.5-p8', '2.4.5-p8'],
+    ['a patch level after its release', '2.4.5-p1', '=2.4.5|>=2.4.5-p1,<2.4.5-p8', '>=2.4.5 <2.4.5-p8', '2.4.5-p8'],
+    ['pl and patch as p', '2.4.5', '=2.4.5|>=2.4.5-patch1,<2.4.5-pl8', '>=2.4.5 <2.4.5-pl8', '2.4.5-pl8'],
+    [
+      'two releases followed by patch levels, from the last',
+      '2.4.6-p2',
+      '=2.4.5|>=2.4.5-p1,<=2.4.6|>=2.4.6-p1,<2.4.6-p3',
+      '>=2.4.5 <2.4.6-p3',
+      '2.4.6-p3',
+    ],
+    [
+      'two releases followed by patch levels, from the first',
+      '2.4.5',
+      '=2.4.5|>=2.4.5-p1,<=2.4.6|>=2.4.6-p1,<2.4.6-p3',
+      '>=2.4.5 <2.4.6-p3',
+      '2.4.6-p3',
+    ],
+    ['patch levels without an end', '2.4.5', '=2.4.5|>=2.4.5-p1', '>=2.4.5', null],
+    ['an affected end after patch levels', '2.4.5', '=2.4.5|>=2.4.5-p1,<2.4.6|=2.4.6', '>=2.4.5 <2.4.6', null],
+    ['a start at the second patch level', '2.4.5', '=2.4.5|>=2.4.5-p2,<2.4.5-p8', '=2.4.5', null],
+    ['the second patch level', '2.4.5-p2', '=2.4.5|>=2.4.5-p2,<2.4.5-p8', '>=2.4.5-p2 <2.4.5-p8', '2.4.5-p8'],
+    ['a start after the first patch level', '2.4.5', '=2.4.5|>2.4.5-p1,<2.4.5-p8', '=2.4.5', null],
+    [
+      'an end before the release',
+      '2.4.5-p1',
+      '<2.4.5-stable|>=2.4.5-p1,<2.4.5-p8',
+      '>=2.4.5-p1 <2.4.5-p8',
+      '2.4.5-p8',
+    ],
+    ['patch levels with an inclusive end', '2.4.5', '=2.4.5|>=2.4.5-p1,<=2.4.5-p8', '=2.4.5', null],
+    ['a release after its prereleases', '2.4.9', '=2.4.9|>=2.4.9-alpha1,<=2.4.9-beta1', '=2.4.9', null],
   ])('%s', (_, version, text, vulnerableRange, fixedVersion) => {
     expect(matchPackagistRange(version, text)).toEqual({
       status: 'affected',
