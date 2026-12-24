@@ -10,8 +10,6 @@ GitHub-connected security dashboard: CVEs, licenses, and dependency health, self
 
 Dependency trees rot quietly: a CVE disclosed against a dependency installed six months ago will not surface until something fails, or until a customer asks. depsight is a self-hosted dashboard that keeps scanning every repository a team owns for known CVEs, licenses and stale dependencies, so "are we shipping known-vulnerable code right now?" is a dashboard view rather than an afternoon of manual audits. It covers npm, Python, Go, Java, Rust and PHP, and combines the Dependabot alerts GitHub has raised with its own OSV lookup over the dependencies declared in each repository's manifests.
 
-For the broader operational picture beyond security, see [agent-ops-dashboard](https://github.com/LanNguyenSi/agent-ops-dashboard), which complements depsight with a fleet-wide repo-health view.
-
 ## Key features
 
 - Per-repo CVE scanning: severity breakdown, risk scores, vulnerability timeline.
@@ -86,7 +84,3 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full PR workflow, the checks CI r
 ## License
 
 MIT.
-
----
-
-Generated with [ScaffoldKit](https://github.com/LanNguyenSi/scaffoldkit).
