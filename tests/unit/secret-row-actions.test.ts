@@ -16,6 +16,7 @@ function render(props: { configured: boolean; available: boolean; busy?: boolean
     createElement(SecretRowActions, {
       busy: false,
       labels,
+      repoName: 'acme/api',
       onGenerate: () => undefined,
       onRotate: () => undefined,
       onRemove: () => undefined,
@@ -61,5 +62,16 @@ describe('SecretRowActions', () => {
   it('shows the working label and disables the button while busy', () => {
     const tag = buttonTag(render({ configured: false, available: true, busy: true }), 'Working');
     expect(tag).toContain('disabled=""');
+  });
+});
+
+describe('SecretRowActions accessible names', () => {
+  it.each([
+    ['Generate', { configured: false, available: true }],
+    ['Rotate', { configured: true, available: true }],
+    ['Remove', { configured: true, available: true }],
+    ['Working', { configured: false, available: true, busy: true }],
+  ])('names the %s button after its visible text and the repository', (label, props) => {
+    expect(buttonTag(render(props), label)).toContain(`aria-label="${label}: acme/api"`);
   });
 });

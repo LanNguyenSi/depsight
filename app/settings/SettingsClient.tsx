@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { useLocale, LOCALE_LABELS, type Locale } from '@/lib/i18n';
 import { ConfirmModal } from '@/components/ConfirmModal';
+import { TokenRevokeButton } from '@/components/settings/TokenRevokeButton';
 import { PrWebhookSecrets } from '@/components/settings/PrWebhookSecrets';
 
 type TokenScope = 'READ' | 'WRITE';
@@ -363,7 +364,7 @@ export function SettingsClient() {
               <div className="text-xs font-semibold text-amber-300">{t['token.revealTitle']}</div>
               <div className="text-xs text-amber-200/80">{t['token.revealWarning']}</div>
               <div className="flex items-center gap-2">
-                <code className="flex-1 truncate rounded bg-gray-950 border border-gray-800 px-2 py-1.5 text-xs text-gray-200 font-mono">
+                <code className="flex-1 min-w-0 break-all rounded bg-gray-950 border border-gray-800 px-2 py-1.5 text-xs text-gray-200 font-mono">
                   {revealed}
                 </code>
                 <button
@@ -429,7 +430,7 @@ export function SettingsClient() {
                   <li key={tk.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-gray-200 truncate">{tk.name}</span>
+                        <span className="min-w-0 text-sm font-medium text-gray-200 break-words sm:break-normal sm:truncate" title={tk.name}>{tk.name}</span>
                         <span className="text-[10px] uppercase tracking-wide text-gray-400 border border-gray-700 rounded px-1 py-0.5">
                           {tk.scope === 'READ' ? t['token.scopeRead'] : t['token.scopeWrite']}
                         </span>
@@ -445,13 +446,11 @@ export function SettingsClient() {
                       </div>
                     </div>
                     {!tk.revokedAt && (
-                      <button
-                        type="button"
+                      <TokenRevokeButton
+                        label={t['token.revoke']}
+                        tokenName={tk.name}
                         onClick={() => setRevokeConfirmId(tk.id)}
-                        className="shrink-0 inline-flex items-center min-h-6 px-1 text-xs text-red-400 hover:text-red-300 transition-colors"
-                      >
-                        {t['token.revoke']}
-                      </button>
+                      />
                     )}
                   </li>
                 ))}
@@ -554,7 +553,7 @@ export function SettingsClient() {
                 {webhooks.map((wh) => (
                   <li key={wh.id} className="px-3 py-2.5 space-y-0.5">
                     <div className="flex items-center justify-between gap-3">
-                      <span className="text-sm font-medium text-gray-200 truncate">{wh.name}</span>
+                      <span className="min-w-0 text-sm font-medium text-gray-200 break-words sm:break-normal sm:truncate" title={wh.name}>{wh.name}</span>
                       <span
                         className={`text-[10px] uppercase tracking-wide border rounded px-1 py-0.5 shrink-0 ${
                           wh.enabled
@@ -567,7 +566,7 @@ export function SettingsClient() {
                           : t['settings.webhooks.disabled']}
                       </span>
                     </div>
-                    <div className="text-xs text-gray-400 truncate">{wh.url}</div>
+                    <div className="text-xs text-gray-400 break-all sm:break-normal sm:truncate" title={wh.url}>{wh.url}</div>
                     <div className="text-xs text-gray-400">
                       {wh.events.map((id) => webhookEventOptions.find((o) => o.value === id)?.label ?? id).join(', ')}
                     </div>

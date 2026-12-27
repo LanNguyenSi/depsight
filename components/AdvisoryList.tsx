@@ -189,6 +189,8 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
             const pending = pendingKey === advisoryStateKey(advisory);
             // Stored rows can predate the ingestion guard: no link for a non-http(s) url.
             const detailsUrl = safeHttpUrl(advisory.url);
+            // Names the advisory in the accessible name of each of its actions.
+            const target = `${advisory.packageName} ${advisory.ghsaId}`;
             return (
             <div
               key={advisory.id}
@@ -239,6 +241,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
                       href={detailsUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      aria-label={`${t['advisory.details']}: ${target}`}
                       className="inline-flex items-center min-h-6 text-xs text-blue-400 hover:text-blue-300 transition-colors"
                     >
                       {t['advisory.details']}
@@ -250,6 +253,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
                         <button
                           disabled={pending}
                           onClick={() => changeState(advisory, 'ACKNOWLEDGED')}
+                          aria-label={`${t['advisory.action.acknowledge']}: ${target}`}
                           className="inline-flex items-center min-h-6 px-1 text-gray-400 hover:text-gray-300 disabled:opacity-40 transition-colors"
                         >
                           {t['advisory.action.acknowledge']}
@@ -259,6 +263,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
                         <button
                           disabled={pending}
                           onClick={() => changeState(advisory, 'IGNORED')}
+                          aria-label={`${t['advisory.action.ignore']}: ${target}`}
                           className="inline-flex items-center min-h-6 px-1 text-gray-400 hover:text-gray-300 disabled:opacity-40 transition-colors"
                         >
                           {t['advisory.action.ignore']}
@@ -268,6 +273,7 @@ export function AdvisoryList({ advisories, repoId }: AdvisoryListProps) {
                         <button
                           disabled={pending}
                           onClick={() => changeState(advisory, null)}
+                          aria-label={`${t['advisory.action.reopen']}: ${target}`}
                           className="inline-flex items-center min-h-6 px-1 text-gray-400 hover:text-gray-300 disabled:opacity-40 transition-colors"
                         >
                           {t['advisory.action.reopen']}

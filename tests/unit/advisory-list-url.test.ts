@@ -109,3 +109,27 @@ describe('AdvisoryList state and names', () => {
     expect(triagedHtml).toMatch(/<p class="[^"]*\bbreak-words\b[^"]*">by alice/);
   });
 });
+
+describe('AdvisoryList action names', () => {
+  const names = (html: string) =>
+    [...html.matchAll(/<(a|button)\b[^>]*aria-label="([^"]*)"[^>]*>([^<]*)<\/\1>/g)].map((m) => [m[3], m[2]]);
+  const withRepo = renderToStaticMarkup(
+    createElement(
+      LocaleProvider,
+      { initialLocale: 'en' },
+      createElement(AdvisoryList, { advisories: [advisories[1], triaged[0]], repoId: 'r1' }),
+    ),
+  );
+
+  it('names every action after its visible text, the package and the advisory', () => {
+    expect(names(withRepo)).toEqual(
+      expect.arrayContaining([
+        ['Details →', 'Details →: lodash GHSA-clean-0000-0000'],
+        ['Acknowledge', 'Acknowledge: lodash GHSA-clean-0000-0000'],
+        ['Ignore', 'Ignore: lodash GHSA-clean-0000-0000'],
+        ['Ignore', 'Ignore: lodash GHSA-note-0000-0000'],
+        ['Reopen', 'Reopen: lodash GHSA-note-0000-0000'],
+      ]),
+    );
+  });
+});

@@ -154,7 +154,7 @@ export function PrWebhookSecrets() {
           </div>
           <div className="text-xs text-amber-200/80">{t['settings.prwh.revealWarning']}</div>
           <div className="flex items-center gap-2">
-            <code className="flex-1 truncate rounded bg-gray-950 border border-gray-800 px-2 py-1.5 text-xs text-gray-200 font-mono">
+            <code className="flex-1 min-w-0 break-all rounded bg-gray-950 border border-gray-800 px-2 py-1.5 text-xs text-gray-200 font-mono">
               {revealed.secret}
             </code>
             <button
@@ -190,7 +190,7 @@ export function PrWebhookSecrets() {
           {repos.map((repo) => (
             <li key={repo.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
               <div className="min-w-0">
-                <div className="text-sm font-medium text-gray-200 truncate">{repo.fullName}</div>
+                <div className="text-sm font-medium text-gray-200 break-words sm:break-normal sm:truncate" title={repo.fullName}>{repo.fullName}</div>
                 <div className="text-xs text-gray-400">
                   {repo.configured
                     ? `${t['settings.prwh.configured']} · ${t['settings.prwh.rotatedOn']} ${
@@ -206,6 +206,7 @@ export function PrWebhookSecrets() {
                 </div>
                 <ForkScanSelect
                   row={repo}
+                  repoName={repo.fullName}
                   forksDefault={forksDefault}
                   busy={busyId === repo.id}
                   labels={{
@@ -227,6 +228,7 @@ export function PrWebhookSecrets() {
               </div>
               <div className="flex shrink-0 gap-3 text-xs">
                 <SecretRowActions
+                  repoName={repo.fullName}
                   configured={repo.configured}
                   available={available}
                   busy={busyId === repo.id}

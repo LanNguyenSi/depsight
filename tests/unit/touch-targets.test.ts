@@ -136,8 +136,8 @@ describe('policy list touch targets', () => {
   it('marks a disabled policy by a dashed border and a muted name, not by opacity', () => {
     expect(html).toContain('border-gray-800/50 border-dashed');
     expect(html).not.toMatch(/border-dashed[^"]*opacity-/);
-    expect(html).toContain('font-medium text-sm truncate text-gray-400">Draft<');
-    expect(html).toContain('font-medium text-sm truncate text-gray-200">No GPL<');
+    expect(html).toContain('sm:truncate text-gray-400">Draft<');
+    expect(html).toContain('sm:truncate text-gray-200">No GPL<');
   });
 });
 
@@ -152,6 +152,7 @@ describe('settings touch targets', () => {
   const actions = (configured: boolean) =>
     renderToStaticMarkup(
       createElement(SecretRowActions, {
+        repoName: 'acme/api',
         configured,
         available: true,
         busy: false,
@@ -177,6 +178,7 @@ describe('settings touch targets', () => {
   it('keeps the fork select 24 px high and lets it shrink inside a narrow row', () => {
     const html = renderToStaticMarkup(
       createElement(ForkScanSelect, {
+        repoName: 'acme/api',
         row: { configured: true, private: true, scanForks: null },
         forksDefault: true,
         busy: false,

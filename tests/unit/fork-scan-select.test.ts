@@ -15,7 +15,7 @@ const labels = {
 
 function render(row: { configured: boolean; private: boolean; scanForks: boolean | null }) {
   return renderToStaticMarkup(
-    createElement(ForkScanSelect, { row, forksDefault: true, busy: false, labels, onChange: () => undefined }),
+    createElement(ForkScanSelect, { repoName: 'acme/api', row, forksDefault: true, busy: false, labels, onChange: () => undefined }),
   );
 }
 
@@ -27,6 +27,11 @@ function tagOf(html: string, tag: 'select' | 'option', text: string): string {
 }
 
 describe('ForkScanSelect', () => {
+  it('names the select after its visible text and the repository', () => {
+    const html = render({ configured: true, private: true, scanForks: null });
+    expect(tagOf(html, 'select', '<option')).toContain('aria-label="Fork pull requests: acme/api"');
+  });
+
   it('public repository with a secret: select enabled, Scan option disabled, note shown', () => {
     const html = render({ configured: true, private: false, scanForks: null });
     expect(tagOf(html, 'select', '<option')).not.toContain('disabled=""');

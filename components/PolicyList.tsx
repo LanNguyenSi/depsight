@@ -409,7 +409,7 @@ function PolicyRow({ policy, onToggle, onDelete, t }: PolicyRowProps) {
       <div className="flex items-center gap-3 flex-1 min-w-0">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className={`font-medium text-sm truncate ${policy.enabled ? 'text-gray-200' : 'text-gray-400'}`}>{policy.name}</span>
+            <span title={policy.name} className={`min-w-0 max-w-full font-medium text-sm break-words sm:break-normal sm:truncate ${policy.enabled ? 'text-gray-200' : 'text-gray-400'}`}>{policy.name}</span>
             <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium border ${POLICY_TYPE_STYLES[policy.type]}`}>
               {policyTypeLabel(policy.type, t)}
             </span>
@@ -444,6 +444,7 @@ function PolicyRow({ policy, onToggle, onDelete, t }: PolicyRowProps) {
         <button
           onClick={() => onDelete(policy.id)}
           title={t['policy.delete']}
+          aria-label={`${t['policy.delete']}: ${policy.name}`}
           className="inline-flex items-center min-h-6 px-1 text-gray-400 hover:text-red-400 transition-colors text-xs"
         >
           {t['policy.delete']}

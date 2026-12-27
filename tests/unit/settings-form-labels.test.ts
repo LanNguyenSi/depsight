@@ -1,6 +1,21 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+// The reveal box appears only after a submit, which the node environment cannot
+// make: the shim sets one of the component's null-initialised states by position.
+const preset = vi.hoisted(() => ({ value: null as unknown, slot: 0, seen: 0 }));
+vi.mock('react', async () => {
+  const actual = await vi.importActual<typeof import('react')>('react');
+  return {
+    ...actual,
+    useState: (init: unknown) => {
+      const state = actual.useState(init);
+      if (preset.value === null || init !== null || ++preset.seen !== preset.slot) return state;
+      return [preset.value, state[1]];
+    },
+  };
+});
+
 import { LocaleProvider } from '@/lib/i18n';
 import { SettingsClient } from '@/app/settings/SettingsClient';
 
@@ -100,5 +115,18 @@ describe('SettingsClient language buttons', () => {
     expect(tags.map((m) => m[1])).toEqual(['Deutsch', 'English']);
     expect(tags[0][0]).toContain('aria-pressed="true"');
     expect(tags[1][0]).toContain('aria-pressed="false"');
+  });
+});
+
+describe('SettingsClient token reveal box', () => {
+  it('shows the new token wrapped in full and does not repeat it in an attribute', () => {
+    preset.value = 'dst-test-value';
+    preset.slot = 2; // createError, revealed
+    const html = render();
+    preset.value = null;
+    preset.seen = 0;
+    expect(html).toMatch(/<code class="[^"]*\bbreak-all\b[^"]*">dst-test-value<\/code>/);
+    expect(html).not.toMatch(/="[^"]*dst-test-value/);
+    expect(html).not.toMatch(/<code class="[^"]*truncate/);
   });
 });

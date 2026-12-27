@@ -193,7 +193,7 @@ export function DependencyTable({ dependencies, summary }: DependencyTableProps)
               const style = STATUS_STYLES[dep.status];
               return (
                 <tr key={dep.id} className="hover:bg-gray-800/30 transition-colors">
-                  <td className="px-3 py-2 font-mono text-gray-300 max-w-[200px] truncate text-xs">
+                  <td title={dep.name} className="px-3 py-2 font-mono text-gray-300 max-w-[200px] break-words sm:break-normal sm:truncate text-xs">
                     {dep.name}
                   </td>
                   <td className="px-3 py-2 font-mono text-gray-400 text-xs">

@@ -62,3 +62,10 @@ describe('PolicyList enable/disable switch', () => {
     ]);
   });
 });
+
+describe('PolicyList delete button', () => {
+  it('names each delete button after the policy it deletes', () => {
+    const labels = [...render().matchAll(/<button[^>]*aria-label="([^"]*)"[^>]*>Löschen<\/button>/g)].map((x) => x[1]);
+    expect(labels).toEqual(['Löschen: No GPL', 'Löschen: Draft rule']);
+  });
+});

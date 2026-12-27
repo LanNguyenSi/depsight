@@ -218,10 +218,15 @@ describe('RepoComparisonTable keyboard access', () => {
       expect(html).toMatch(/<button type="button"[^>]*aria-expanded="false"[^>]*>/);
       expect(html).toContain("CVE, Dependencies");
       expect(html).not.toContain('OSV unreachable');
-      expect(html).not.toContain('title=');
+      // the reason is not offered as a hover title either
+      expect(html).not.toMatch(/title="[^"]*(OSV|registry)/);
       // The visible text, not only the aria-label, names the failing scanners.
       const button = html.match(/<button type="button"[^>]*aria-expanded[^>]*>([\s\S]*?)<\/button>/)![1];
       expect(button.replace(/<[^>]+>/g, '')).toContain('CVE, Dependencies');
+    });
+
+    it('names the failed-scan button after the visible scanners and the repository', () => {
+      expect(failureHtml()).toContain('aria-label="CVE, Dependencies (Scan failing: acme/api)"');
     });
 
     it('lists scanner, error and last success once expanded', () => {
