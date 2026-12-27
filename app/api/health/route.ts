@@ -1,8 +1,8 @@
 import { prisma } from '@/lib/prisma';
 import { NextResponse } from 'next/server';
 
-// The route answers from these, so many requests at the same time cost at most one
-// database query at a time. The status codes and the body of every answer are what
+// The route answers from these, so requests at the same time share one check
+// instead of each running its own query. The status codes and the body of every answer are what
 // the check itself decided; only `timestamp` is the time of the answer.
 type CheckResult = { status: number; body: { status: string; db: string } };
 
