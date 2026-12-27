@@ -4,6 +4,11 @@
 // The route keeps its reuse state at module scope (that is what makes many
 // requests cost one query), so every case loads a fresh copy of the route: a
 // result of one case never answers the next one.
+//
+// The route measures the age of a cached ok and of a shared check on the
+// monotonic clock, which the fake timers of vitest only move with
+// advanceTimersByTime (vi.setSystemTime moves Date.now, not performance.now),
+// so every timed case advances with advanceTimersByTime.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
@@ -171,7 +176,7 @@ describe('GET /api/health', () => {
       expect((await GET()).status).toBe(200);
       expect(queryRawMock).toHaveBeenCalledTimes(1);
 
-      vi.setSystemTime(new Date(at(OK_REUSE_MS - 1)));
+      vi.advanceTimersByTime(OK_REUSE_MS - 1);
       const reused = await GET();
       expect(reused.status).toBe(200);
       expect(queryRawMock).toHaveBeenCalledTimes(1);
@@ -180,7 +185,36 @@ describe('GET /api/health', () => {
       // The timestamp is the time of the answer, not the time of the check.
       expect(body.timestamp).toBe(at(OK_REUSE_MS - 1));
 
-      vi.setSystemTime(new Date(at(OK_REUSE_MS)));
+      vi.advanceTimersByTime(1);
+      expect((await GET()).status).toBe(200);
+      expect(queryRawMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('(7a) counts the reuse of an ok from the end of its check, not its start', async () => {
+    vi.useFakeTimers({ now: new Date(START) });
+    try {
+      const GET = await loadGet();
+      const slow = pendingRows();
+      queryRawMock.mockReturnValueOnce(slow.promise);
+
+      const first = GET();
+      vi.advanceTimersByTime(4000);
+      slow.settle([{ schemaPresent: true }]);
+      // The check ended at 4000.
+      expect((await first).status).toBe(200);
+
+      // 2000 after the end is inside the 5 second window even though 6000
+      // passed since the check started.
+      vi.advanceTimersByTime(2000);
+      expect((await GET()).status).toBe(200);
+      expect(queryRawMock).toHaveBeenCalledTimes(1);
+
+      // The window ends 5 seconds after the end: 5001 after it, a new check runs.
+      vi.advanceTimersByTime(3001);
+      queryRawMock.mockResolvedValueOnce([{ schemaPresent: true }]);
       expect((await GET()).status).toBe(200);
       expect(queryRawMock).toHaveBeenCalledTimes(2);
     } finally {
@@ -213,11 +247,11 @@ describe('GET /api/health', () => {
       queryRawMock.mockReturnValueOnce(hung.promise).mockResolvedValueOnce([{ schemaPresent: true }]);
 
       const first = GET();
-      vi.setSystemTime(new Date(at(SHARED_CHECK_MAX_MS - 1)));
+      vi.advanceTimersByTime(SHARED_CHECK_MAX_MS - 1);
       const shared = GET();
       expect(queryRawMock).toHaveBeenCalledTimes(1);
 
-      vi.setSystemTime(new Date(at(SHARED_CHECK_MAX_MS + 1)));
+      vi.advanceTimersByTime(2);
       const fresh = await GET();
       expect(fresh.status).toBe(200);
       expect(queryRawMock).toHaveBeenCalledTimes(2);
@@ -234,6 +268,52 @@ describe('GET /api/health', () => {
     }
   });
 
+  it.each([
+    [
+      'the reuse of an ok',
+      async (GET: Get) => {
+        queryRawMock.mockResolvedValue([{ schemaPresent: true }]);
+        // The ok is cached at t=0; its window is over at t=6000.
+        expect((await GET()).status).toBe(200);
+        vi.advanceTimersByTime(OK_REUSE_MS + 1000);
+        // The wall clock steps 10 minutes back: a Date.now age would read
+        // negative and serve the stale ok again, for as long as the clock is
+        // behind. The monotonic age says 6000: a fresh check runs.
+        vi.setSystemTime(new Date(Date.parse(START) - 600_000));
+        expect((await GET()).status).toBe(200);
+        expect(queryRawMock).toHaveBeenCalledTimes(2);
+      },
+    ],
+    [
+      'the bound on a shared check',
+      async (GET: Get) => {
+        const hung = pendingRows();
+        queryRawMock.mockReturnValueOnce(hung.promise).mockResolvedValueOnce([{ schemaPresent: true }]);
+        const first = GET();
+        // Past the bound at t=11000, with the wall clock 10 minutes behind: a
+        // Date.now age would read negative and keep sharing the hung check
+        // until the clock catches up. The monotonic age says 11000: a new
+        // check starts and answers.
+        vi.advanceTimersByTime(SHARED_CHECK_MAX_MS + 1000);
+        vi.setSystemTime(new Date(Date.parse(START) - 600_000));
+        const fresh = GET();
+        expect(queryRawMock).toHaveBeenCalledTimes(2);
+        expect((await fresh).status).toBe(200);
+        hung.settle([{ schemaPresent: true }]);
+        // The left-behind caller still gets its own answer.
+        expect((await first).status).toBe(200);
+      },
+    ],
+  ])('(9a) a backward step of the system clock changes neither %s', async (_label, steps) => {
+    vi.useFakeTimers({ now: new Date(START) });
+    try {
+      const GET = await loadGet();
+      await steps(GET);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('(10) a check that answers after it was left behind neither ends the running check nor answers later requests', async () => {
     vi.useFakeTimers({ now: new Date(START) });
     try {
@@ -243,7 +323,7 @@ describe('GET /api/health', () => {
       queryRawMock.mockReturnValueOnce(check1.promise).mockReturnValueOnce(check2.promise);
 
       const first = GET();
-      vi.setSystemTime(new Date(at(SHARED_CHECK_MAX_MS + 1)));
+      vi.advanceTimersByTime(SHARED_CHECK_MAX_MS + 1);
       const second = GET();
       expect(queryRawMock).toHaveBeenCalledTimes(2);
 

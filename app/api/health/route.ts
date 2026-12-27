@@ -14,6 +14,9 @@ const OK_REUSE_MS = 5_000;
 // request starts a new one, so a hung query cannot pin the route.
 const SHARED_CHECK_MAX_MS = 10_000;
 
+// The stamps below are `performance.now()` readings: ages are measured on the
+// monotonic clock, so a backward step of the system clock changes neither the
+// reuse window nor the bound on a shared check. `timestamp` stays wall clock.
 let sharedCheck: { startedAt: number; promise: Promise<CheckResult> } | null = null;
 let lastOk: { finishedAt: number; result: CheckResult } | null = null;
 
@@ -46,19 +49,18 @@ function answer(result: CheckResult): NextResponse {
 }
 
 export async function GET() {
-  const now = Date.now();
-  if (lastOk && now - lastOk.finishedAt < OK_REUSE_MS) return answer(lastOk.result);
+  if (lastOk && performance.now() - lastOk.finishedAt < OK_REUSE_MS) return answer(lastOk.result);
 
   // Requests that arrive while a check runs share it, as long as it started
   // recently enough to still be believed.
-  if (sharedCheck && now - sharedCheck.startedAt < SHARED_CHECK_MAX_MS) {
+  if (sharedCheck && performance.now() - sharedCheck.startedAt < SHARED_CHECK_MAX_MS) {
     return answer(await sharedCheck.promise);
   }
 
-  const check = { startedAt: now, promise: checkDatabase() };
+  const check = { startedAt: performance.now(), promise: checkDatabase() };
   sharedCheck = check;
   const result = await check.promise;
-  const finishedAt = Date.now();
+  const finishedAt = performance.now();
   // Only the check that is still the shared one may fill the reuse: one that a
   // later request left behind is too old to answer with again.
   if (sharedCheck === check) {
