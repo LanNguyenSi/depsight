@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const PILOT = 'https://project-pilot.opentriologue.ai';
-
 async function loadHeaders(env: string | undefined) {
   vi.resetModules();
   if (env === undefined) vi.stubEnv('DEPSIGHT_FRAME_ANCESTORS', undefined as unknown as string);
@@ -27,7 +25,7 @@ describe('next.config headers', () => {
     expect(rules).toHaveLength(1);
     expect(rules[0].source).toBe('/:path*');
     expect(rules[0].headers).toEqual([
-      { key: 'Content-Security-Policy', value: `frame-ancestors 'self' ${PILOT}` },
+      { key: 'Content-Security-Policy', value: `frame-ancestors 'self'` },
       { key: 'X-Content-Type-Options', value: 'nosniff' },
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
       { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
@@ -46,24 +44,24 @@ describe('next.config headers', () => {
     },
   );
 
-  it('absent env: self and the pilot origin only', async () => {
-    expect(csp(await loadHeaders(undefined))).toBe(`frame-ancestors 'self' ${PILOT}`);
+  it('absent env: self only', async () => {
+    expect(csp(await loadHeaders(undefined))).toBe(`frame-ancestors 'self'`);
   });
 
   it('empty or blank env counts as absent', async () => {
-    expect(csp(await loadHeaders(''))).toBe(`frame-ancestors 'self' ${PILOT}`);
-    expect(csp(await loadHeaders('  \n '))).toBe(`frame-ancestors 'self' ${PILOT}`);
+    expect(csp(await loadHeaders(''))).toBe(`frame-ancestors 'self'`);
+    expect(csp(await loadHeaders('  \n '))).toBe(`frame-ancestors 'self'`);
   });
 
   it('one valid origin is appended', async () => {
     expect(csp(await loadHeaders('https://a.example.com'))).toBe(
-      `frame-ancestors 'self' ${PILOT} https://a.example.com`,
+      `frame-ancestors 'self' https://a.example.com`,
     );
   });
 
   it('two valid origins are appended in order', async () => {
     expect(csp(await loadHeaders('https://a.example.com  https://b.example.com:8443'))).toBe(
-      `frame-ancestors 'self' ${PILOT} https://a.example.com https://b.example.com:8443`,
+      `frame-ancestors 'self' https://a.example.com https://b.example.com:8443`,
     );
   });
 
@@ -76,7 +74,7 @@ describe('next.config headers', () => {
 
   it('upper-case origins are accepted and emitted lower-cased', async () => {
     expect(csp(await loadHeaders('HTTPS://A.EXAMPLE.COM'))).toBe(
-      `frame-ancestors 'self' ${PILOT} https://a.example.com`,
+      `frame-ancestors 'self' https://a.example.com`,
     );
   });
 

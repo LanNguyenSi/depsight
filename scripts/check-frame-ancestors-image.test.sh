@@ -15,7 +15,7 @@ mkdir -p "$FAKE_BIN"
 
 # The same expectations the script under test states (kept independent here so a
 # change to either side shows up as a failing case).
-EXPECTED_CSP="frame-ancestors 'self' https://project-pilot.opentriologue.ai https://a.example https://b.example"
+EXPECTED_CSP="frame-ancestors 'self' https://a.example https://b.example"
 IMAGE_TAG='depsight-frame-ancestors-check:valid'
 IMAGE_TAG_INVALID='depsight-frame-ancestors-check:invalid'
 CONTAINER='depsight-frame-ancestors-check'
@@ -145,7 +145,7 @@ sent_build() { grep -q -- 'build --build-arg DEPSIGHT_FRAME_ANCESTORS=https://a.
 
 # (b) a missing origin fails: the probe origin https://b.example is gone
 {
-  run_check FAKE_CSP="frame-ancestors 'self' https://project-pilot.opentriologue.ai https://a.example" --
+  run_check FAKE_CSP="frame-ancestors 'self' https://a.example" --
   if [ "$rc" -eq 1 ] && grep -q 'sends Content-Security-Policy' <<< "$out_text"; then
     pass "(b) a header missing an origin fails"
   else
@@ -163,9 +163,9 @@ sent_build() { grep -q -- 'build --build-arg DEPSIGHT_FRAME_ANCESTORS=https://a.
   fi
 }
 
-# (d) reordered origins fail: the same four origins, the two probes swapped
+# (d) reordered origins fail: the same origins, the two probes swapped
 {
-  run_check FAKE_CSP="frame-ancestors 'self' https://project-pilot.opentriologue.ai https://b.example https://a.example" --
+  run_check FAKE_CSP="frame-ancestors 'self' https://b.example https://a.example" --
   if [ "$rc" -eq 1 ] && grep -q 'sends Content-Security-Policy' <<< "$out_text"; then
     pass "(d) a header with the origins reordered fails"
   else
@@ -184,9 +184,10 @@ sent_build() { grep -q -- 'build --build-arg DEPSIGHT_FRAME_ANCESTORS=https://a.
 }
 
 # (f) a mismatch only on /api/health fails: / sends the expected header, the API
-#     route is missing the built-in dashboard origin
+#     route is missing one of the two probe origins (the value that would be
+#     right for a build given only https://a.example)
 {
-  run_check FAKE_CSP_HEALTH="frame-ancestors 'self' https://a.example https://b.example" --
+  run_check FAKE_CSP_HEALTH="frame-ancestors 'self' https://a.example" --
   if [ "$rc" -eq 1 ] && grep -q 'on / (HTTP 200) sends the expected' <<< "$out_text" \
     && grep -q 'on /api/health sends Content-Security-Policy' <<< "$out_text"; then
     pass "(f) a header that matches on / but not on /api/health fails"

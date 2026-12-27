@@ -8,6 +8,8 @@ import { rateLimitedResponse, apiTokenCreateRateLimiter, MAX_API_TOKENS_PER_USER
 
 export const dynamic = 'force-dynamic';
 
+const NO_STORE = { 'Cache-Control': 'no-store' };
+
 // API-token management is intentionally session-only (auth(), not
 // resolveRequestUser): a dsat_ token must never be able to mint, list, or
 // revoke tokens, otherwise a leaked token could escalate into more tokens.
@@ -100,6 +102,7 @@ export async function POST(req: NextRequest) {
     select: { id: true, name: true, scope: true, createdAt: true },
   });
 
-  // `token` is returned ONCE here and in no other endpoint.
-  return NextResponse.json({ token: rawToken, record }, { status: 201 });
+  // `token` is returned ONCE here and in no other endpoint, and this answer is
+  // never cacheable: no shared cache may hold a fresh token.
+  return NextResponse.json({ token: rawToken, record }, { status: 201, headers: NO_STORE });
 }

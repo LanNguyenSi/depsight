@@ -214,6 +214,8 @@ describe('POST /api/tokens', () => {
     const res = await POST(makePostRequest({ name: 'ci-token' }));
 
     expect(res.status).toBe(201);
+    // The answer that carries the new token must not be cacheable anywhere.
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     const body = await res.json() as { token: string; record: Record<string, unknown> };
     const arg = apiTokenCreate.mock.calls[0][0] as {
       data: { token: string };
