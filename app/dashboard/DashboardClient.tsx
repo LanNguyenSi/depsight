@@ -914,11 +914,6 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
             {filteredRepos.length === 0 && repos.length > 0 && (
               <p className="text-xs text-gray-400 py-4 text-center">{t['dashboard.noMatches']}</p>
             )}
-            {repos.length === 0 && (
-              <p className="text-sm text-gray-400 py-8 text-center">
-                {t['dashboard.noRepos']}
-              </p>
-            )}
             {paginatedRepos.map((repo) => (
               <button
                 key={repo.id}

@@ -72,6 +72,9 @@ describe('AppShell skip link', () => {
     const html = render();
     const first = html.match(/<(?:a|button|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*tabindex="0"[^>]*>/i)![0];
     expect(first).toContain('href="#main-content"');
+    // hidden until focused, then shown above the sticky header
+    const cls = first.match(/class="([^"]*)"/)![1].split(/\s+/);
+    expect(cls).toEqual(expect.arrayContaining(['sr-only', 'focus:not-sr-only', 'focus:fixed', 'focus:z-50']));
     const main = html.match(/<main\b[^>]*>/)![0];
     expect(main).toContain('id="main-content"');
     expect(main).toContain('tabindex="-1"');

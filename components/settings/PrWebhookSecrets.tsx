@@ -154,7 +154,7 @@ export function PrWebhookSecrets() {
           </div>
           <div className="text-xs text-amber-200/80">{t['settings.prwh.revealWarning']}</div>
           <div className="flex items-center gap-2">
-            <code title={revealed.secret} className="flex-1 min-w-0 break-all sm:break-normal sm:truncate rounded bg-gray-950 border border-gray-800 px-2 py-1.5 text-xs text-gray-200 font-mono">
+            <code className="flex-1 min-w-0 break-all rounded bg-gray-950 border border-gray-800 px-2 py-1.5 text-xs text-gray-200 font-mono">
               {revealed.secret}
             </code>
             <button

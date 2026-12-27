@@ -1,6 +1,7 @@
-import { createElement } from 'react';
+import { createElement, isValidElement } from 'react';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ActionsMenuTrigger, EmptyRepos, RepoTabButton, tabCount } from '@/app/dashboard/DashboardChrome';
 
 function tagOf(html: string): string {
@@ -91,5 +92,21 @@ describe('EmptyRepos', () => {
     const button = html.match(/<button[^>]*>([^<]*)<\/button>/)!;
     expect(button[0].includes('disabled=""')).toBe(disabled);
     expect(button[1]).toBe(label);
+  });
+});
+
+describe('EmptyRepos sync button', () => {
+  // no hooks, so the element tree can be read directly and the button pressed
+  function findButton(node: ReactNode): { onClick: () => void } | undefined {
+    if (Array.isArray(node)) return node.map(findButton).find(Boolean);
+    if (!isValidElement<{ onClick: () => void; children?: ReactNode }>(node)) return undefined;
+    return node.type === 'button' ? node.props : findButton(node.props.children);
+  }
+
+  it('starts the sync when pressed', () => {
+    const onSync = vi.fn();
+    const labels = { message: 'No repositories', sync: 'Sync', syncing: 'Syncing' };
+    findButton(EmptyRepos({ syncing: false, scanAllRunning: false, labels, onSync }))!.onClick();
+    expect(onSync).toHaveBeenCalledTimes(1);
   });
 });

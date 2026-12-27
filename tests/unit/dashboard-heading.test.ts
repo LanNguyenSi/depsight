@@ -58,6 +58,11 @@ describe('DashboardClient main area without a selected repository', () => {
     expect(main.includes('No repositories yet.')).toBe(empty);
     expect(/<button[^>]*>Sync<\/button>/.test(main)).toBe(empty);
     expect(main.includes('Select a repository')).toBe(!empty);
+    // the sidebar has no hint of its own beside the main area's message
+    const html = render(repos);
+    const sidebar = html.slice(html.indexOf('<aside'), html.indexOf('</aside>'));
+    expect(sidebar).toContain('Sync');
+    expect(sidebar).not.toContain('<p');
     // without repositories the area is not hidden on small screens
     expect(/^<section class="[^"]*\bhidden\b/.test(main)).toBe(!empty);
   });
