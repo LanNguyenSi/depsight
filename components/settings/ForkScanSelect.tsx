@@ -11,6 +11,8 @@ export interface ForkScanSelectLabels {
 }
 
 interface Props {
+  /** Repository of the row; part of the select's accessible name. */
+  repoName: string;
   row: { configured: boolean; private: boolean; scanForks: boolean | null };
   /** The instance-wide default, shown in the "default" option's label. */
   forksDefault: boolean;
@@ -24,13 +26,14 @@ interface Props {
  * why part of it is unavailable. The disabling rules live in
  * `forkControlState`; this component only wires them to the markup.
  */
-export function ForkScanSelect({ row, forksDefault, busy, labels, onChange }: Props) {
+export function ForkScanSelect({ repoName, row, forksDefault, busy, labels, onChange }: Props) {
   const state = forkControlState(row);
   return (
     <>
       <label className="mt-1 flex max-w-full flex-col items-start gap-1.5 text-xs text-gray-400 sm:flex-row sm:items-center">
         <span>{labels.title}</span>
         <select
+          aria-label={`${labels.title}: ${repoName}`}
           value={row.scanForks === null ? 'default' : String(row.scanForks)}
           disabled={busy || state.selectDisabled}
           onChange={(e) => onChange(e.target.value === 'default' ? null : e.target.value === 'true')}

@@ -16,7 +16,7 @@ import { DependencyTable } from '@/components/DependencyTable';
 import { Pagination, usePagination } from '@/components/Pagination';
 import { CIHealthTab } from '@/components/dashboard/CIHealthTab';
 import { bindMenu, triggerKeyHandler } from '@/components/dialog-focus';
-import { ActionsMenuTrigger, RepoTabButton } from './DashboardChrome';
+import { ActionsMenuTrigger, RepoTabButton, EmptyRepos, tabCount } from './DashboardChrome';
 import { failingScanners, type ScannerStatuses } from '@/lib/scan/freshness';
 import { scanAllStopMessage } from '@/lib/rate-limit-client';
 import { requestRepoSync } from '@/lib/repo-sync-client';
@@ -930,7 +930,7 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
                     : 'text-gray-400 hover:bg-gray-900 hover:text-gray-200'
                 }`}
               >
-                <div className="font-medium truncate">{repo.fullName}</div>
+                <div className="font-medium break-words sm:break-normal sm:truncate" title={repo.fullName}>{repo.fullName}</div>
                 <div className="flex items-center gap-2 mt-0.5">
                   {repo.language && (
                     <span className="text-xs text-gray-400">{repo.language}</span>
@@ -960,8 +960,21 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
         </aside>
 
         {/* Detail panel */}
-        <section className={`flex-1 min-w-0 w-full ${!selectedRepo ? 'hidden md:block' : 'block'}`}>
-          {!selectedRepo && (
+        <section className={`flex-1 min-w-0 w-full ${!selectedRepo && repos.length > 0 ? 'hidden md:block' : 'block'}`}>
+          {!selectedRepo && repos.length === 0 && (
+            <EmptyRepos
+              syncing={syncing}
+              scanAllRunning={scanAllRunning}
+              labels={{
+                message: t['dashboard.empty'],
+                sync: t['dashboard.sync'],
+                syncing: t['dashboard.syncing'],
+              }}
+              onSync={() => void handleSync()}
+            />
+          )}
+
+          {!selectedRepo && repos.length > 0 && (
             <div className="flex items-center justify-center h-64 text-gray-400 text-sm">
               {t['dashboard.selectRepo']}
             </div>
@@ -987,7 +1000,7 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
                 {/* Row 1: Repo name + Actions dropdown */}
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
-                    <h2 className="text-lg font-semibold text-white truncate">{selectedRepo.fullName}</h2>
+                    <h2 className="text-lg font-semibold text-white break-words sm:break-normal sm:truncate" title={selectedRepo.fullName}>{selectedRepo.fullName}</h2>
                     {selectedRepo.lastScannedAt && (
                       <p className="text-xs text-gray-400 mt-0.5">
                         {t['dashboard.lastScanned']}{' '}
@@ -1075,11 +1088,12 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
                 {/* Row 2: Tabs — clear visual separation from actions */}
                 <div className="flex flex-wrap gap-1 border-b border-gray-800 mt-4">
                   {TABS.map(({ key, label }) => {
-                    const count =
-                      key === 'cve' ? scanDetail?.counts.total :
-                      key === 'license' ? licenseDetail?.licenseCount :
-                      key === 'deps' ? depsDetail?.summary.total :
-                      scanHistory.length || undefined;
+                    const count = tabCount(key, {
+                      cve: scanDetail?.counts.total,
+                      license: licenseDetail?.licenseCount,
+                      deps: depsDetail?.summary.total,
+                      history: scanHistory.length,
+                    });
                     return (
                       <RepoTabButton
                         key={key}
@@ -1255,7 +1269,7 @@ export function DashboardClient({ repos: initialRepos, initialRepoId, ciEnabledR
             </p>
             <div className="max-h-32 overflow-y-auto mb-4 space-y-1">
               {dependabotModal.disabled.map((r) => (
-                <div key={r.repoId} className="text-xs text-gray-400 font-mono truncate">{r.fullName}</div>
+                <div key={r.repoId} className="text-xs text-gray-400 font-mono break-words sm:break-normal sm:truncate" title={r.fullName}>{r.fullName}</div>
               ))}
             </div>
             <div className="flex gap-2 justify-end">

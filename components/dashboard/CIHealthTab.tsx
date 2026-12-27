@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useLocale, interpolate } from '@/lib/i18n';
 import { readRateLimit } from '@/lib/rate-limit-client';
+import { failLevel, HealthDot, HealthLegend, type FailLevel } from '@/components/dashboard/HealthDot';
 
 interface WorkflowFailRate {
   workflowId: string;
@@ -49,10 +50,11 @@ function formatDuration(ms: number | null): string {
   return `${m}m ${rem}s`;
 }
 
-function HealthDot({ score }: { score: number }) {
-  const color = score >= 70 ? 'bg-green-500' : score >= 40 ? 'bg-yellow-500' : 'bg-red-500';
-  return <span className={`inline-block w-2 h-2 rounded-full ${color}`} />;
-}
+const RATE_TEXT: Record<FailLevel, string> = {
+  high: 'text-red-400',
+  elevated: 'text-yellow-400',
+  low: 'text-gray-400',
+};
 
 export function CIHealthTab({ repoId }: Props) {
   const { t } = useLocale();
@@ -180,7 +182,7 @@ export function CIHealthTab({ repoId }: Props) {
           <div className="grid grid-cols-3 gap-3">
             <div className="rounded-lg border border-gray-800 bg-gray-900 p-3">
               <div className="text-xs text-gray-400 mb-1">{t['ci.health.failRate']}</div>
-              <div className={`text-lg font-bold ${overallFailRate > 20 ? 'text-red-400' : overallFailRate > 10 ? 'text-yellow-400' : 'text-green-400'}`}>
+              <div className={`text-lg font-bold ${failLevel(overallFailRate) === 'low' ? 'text-green-400' : RATE_TEXT[failLevel(overallFailRate)]}`}>
                 {isNaN(overallFailRate) ? '—' : `${Math.round(overallFailRate * 10) / 10}%`}
               </div>
             </div>
@@ -201,15 +203,28 @@ export function CIHealthTab({ repoId }: Props) {
           {/* Workflows */}
           <div>
             <div className="text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">{t['ci.health.workflows']}</div>
+            <HealthLegend
+              labels={{
+                low: t['ci.health.legend.low'],
+                elevated: t['ci.health.legend.elevated'],
+                high: t['ci.health.legend.high'],
+              }}
+            />
             <div className="space-y-1">
               {analytics.failRates.map((wf) => {
                 const bt = analytics.buildTimes.find((b) => b.workflowId === wf.workflowId);
-                const score = 100 - Math.min(40, wf.failRatePct * 0.8);
                 return (
                   <div key={wf.workflowId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 border-b border-gray-800/50">
-                    <HealthDot score={score} />
-                    <span className="text-xs text-gray-300 flex-1 min-w-[8rem] font-mono break-words sm:break-normal sm:truncate">{wf.name}</span>
-                    <span className={`text-xs tabular-nums ${wf.failRatePct > 20 ? 'text-red-400' : wf.failRatePct > 10 ? 'text-yellow-400' : 'text-gray-400'}`}>
+                    <HealthDot
+                      failRatePct={wf.failRatePct}
+                      labels={{
+                        low: t['ci.health.level.low'],
+                        elevated: t['ci.health.level.elevated'],
+                        high: t['ci.health.level.high'],
+                      }}
+                    />
+                    <span className="text-xs text-gray-300 flex-1 min-w-[8rem] font-mono break-words sm:break-normal sm:truncate" title={wf.name}>{wf.name}</span>
+                    <span className={`text-xs tabular-nums ${RATE_TEXT[failLevel(wf.failRatePct)]}`}>
                       {interpolate(t['ci.health.failPct'], { pct: wf.failRatePct })}
                     </span>
                     <span className="text-xs tabular-nums text-gray-400">

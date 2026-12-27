@@ -75,6 +75,12 @@ export function AppShell({ children, repoCount }: AppShellProps) {
 
   return (
     <div className="min-h-screen bg-gray-950">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 min-h-6 focus:inline-flex focus:items-center focus:px-3 focus:py-2 focus:rounded-md focus:bg-blue-600 focus:text-white focus:text-sm focus:font-medium"
+      >
+        {t['app.skipToContent']}
+      </a>
       <header ref={headerRef} className="border-b border-gray-800 bg-gray-900/80 backdrop-blur-sm sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-4 sm:gap-6">
@@ -220,7 +226,7 @@ export function AppShell({ children, repoCount }: AppShellProps) {
           </div>
         )}
       </header>
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6">{children}</main>
+      <main id="main-content" tabIndex={-1} className="max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-6 scroll-mt-16 focus:outline-none">{children}</main>
     </div>
   );
 }

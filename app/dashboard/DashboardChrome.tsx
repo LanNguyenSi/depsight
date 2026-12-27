@@ -3,6 +3,41 @@
 // Presentational pieces of the dashboard repo header, kept separate so
 // their markup can be rendered in node tests.
 
+/** Count shown on a repository tab; the CI tab has none of its own. */
+export function tabCount(
+  key: 'cve' | 'license' | 'deps' | 'history' | 'ci',
+  counts: { cve?: number; license?: number; deps?: number; history: number },
+): number | undefined {
+  return key === 'ci' ? undefined : counts[key];
+}
+
+/** Main-area empty state of a dashboard without any repository. */
+export function EmptyRepos({
+  syncing,
+  scanAllRunning,
+  labels,
+  onSync,
+}: {
+  syncing: boolean;
+  scanAllRunning: boolean;
+  labels: { message: string; sync: string; syncing: string };
+  onSync: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-3 h-64 px-4 text-center">
+      <p className="text-sm text-gray-400">{labels.message}</p>
+      <button
+        type="button"
+        onClick={onSync}
+        disabled={syncing || scanAllRunning}
+        className="px-3 py-1.5 rounded-md text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
+      >
+        {syncing ? labels.syncing : labels.sync}
+      </button>
+    </div>
+  );
+}
+
 // The tabs rewrite the `tab=` search param, so they are navigation, not
 // in-page panels: the active one carries aria-current="page" and no
 // tablist/tabpanel roles are used.

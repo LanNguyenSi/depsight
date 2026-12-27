@@ -132,9 +132,9 @@ export function OverviewClient({ data }: OverviewClientProps) {
                     onClick={() => navigateToRepo(repo.repoId)}
                     className="w-full flex items-center justify-between py-1.5 px-2 -mx-2 rounded hover:bg-gray-800/50 transition-colors text-left"
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className="text-xs text-gray-400 w-4 tabular-nums">{i + 1}.</span>
-                      <span className="text-sm text-gray-300 truncate max-w-[180px]">{repo.fullName}</span>
+                      <span className="min-w-0 text-sm text-gray-300 break-words sm:break-normal sm:truncate max-w-[180px]" title={repo.fullName}>{repo.fullName}</span>
                     </div>
                     <div className="flex items-center gap-2">
                       {repo.criticalCount > 0 && (
@@ -163,9 +163,9 @@ export function OverviewClient({ data }: OverviewClientProps) {
                       onClick={() => navigateToRepo(repo.repoId)}
                       className="w-full flex items-center justify-between py-1.5 px-2 -mx-2 rounded hover:bg-gray-800/50 transition-colors text-left"
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span className="text-xs text-gray-400 w-4 tabular-nums">{i + 1}.</span>
-                        <span className="text-sm text-gray-300 truncate max-w-[180px]">{repo.fullName}</span>
+                        <span className="min-w-0 text-sm text-gray-300 break-words sm:break-normal sm:truncate max-w-[180px]" title={repo.fullName}>{repo.fullName}</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <div className="w-20 bg-gray-800 rounded-full h-1">

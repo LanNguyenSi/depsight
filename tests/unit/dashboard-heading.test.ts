@@ -27,3 +27,38 @@ describe('DashboardClient page heading', () => {
     expect(html).toContain('<h1 class="text-lg font-semibold text-white mb-4">Dashboard</h1>');
   });
 });
+
+describe('DashboardClient main area without a selected repository', () => {
+  const repo = {
+    id: 'r1',
+    fullName: 'acme/api',
+    name: 'api',
+    owner: 'acme',
+    language: null,
+    private: false,
+    latestScan: null,
+    lastScannedAt: null,
+    scannerStatus: null,
+  };
+  const render = (repos: unknown[]) =>
+    renderToStaticMarkup(
+      createElement(
+        LocaleProvider,
+        { initialLocale: 'en' },
+        createElement(DashboardClient, { repos: repos as never, initialRepoId: null, ciEnabledRepoIds: [] }),
+      ),
+    );
+  const section = (html: string) => html.slice(html.indexOf('<section'), html.indexOf('</section>'));
+
+  it.each([
+    ['no repository', [], true],
+    ['one repository', [repo], false],
+  ])('%s: empty state shown=%s', (_label, repos, empty) => {
+    const main = section(render(repos));
+    expect(main.includes('No repositories yet.')).toBe(empty);
+    expect(/<button[^>]*>Sync<\/button>/.test(main)).toBe(empty);
+    expect(main.includes('Select a repository')).toBe(!empty);
+    // without repositories the area is not hidden on small screens
+    expect(/^<section class="[^"]*\bhidden\b/.test(main)).toBe(!empty);
+  });
+});

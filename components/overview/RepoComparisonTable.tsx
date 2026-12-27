@@ -158,12 +158,13 @@ export function RepoComparisonTable({ repos, onSelectRepo }: RepoComparisonTable
                         e.stopPropagation();
                         onSelectRepo(repo.repoId);
                       }}
-                      className="block min-h-6 max-w-[200px] truncate text-left font-medium text-gray-300 hover:text-white rounded focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none"
+                      title={repo.fullName}
+                      className="block min-h-6 max-w-[200px] break-words sm:break-normal sm:truncate text-left font-medium text-gray-300 hover:text-white rounded focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none"
                     >
                       {repo.fullName}
                     </button>
                   ) : (
-                    <div className="font-medium text-gray-300 truncate max-w-[200px]">{repo.fullName}</div>
+                    <div className="font-medium text-gray-300 break-words sm:break-normal sm:truncate max-w-[200px]" title={repo.fullName}>{repo.fullName}</div>
                   )}
                   {repo.language && <div className="text-[10px] text-gray-400">{repo.language}</div>}
                 </td>
@@ -209,9 +210,9 @@ export function RepoComparisonTable({ repos, onSelectRepo }: RepoComparisonTable
                         type="button"
                         className="ml-1.5 min-h-6 text-red-400 font-semibold hover:text-red-300"
                         aria-expanded={openFailure === repo.repoId}
-                        aria-label={`${t['scanner.failing']} ${failingScanners(repo.scannerStatus)
+                        aria-label={`${failingScanners(repo.scannerStatus)
                           .map((key) => t[SCANNER_LABEL_KEYS[key]])
-                          .join(', ')}`}
+                          .join(', ')} (${t['scanner.failing']} ${repo.fullName})`}
                         onClick={(e) => {
                           e.stopPropagation();
                           setOpenFailure(openFailure === repo.repoId ? null : repo.repoId);

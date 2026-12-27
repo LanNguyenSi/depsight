@@ -66,3 +66,16 @@ describe('AppShell mobile menu', () => {
     expect(list).toContain("aria-current={active ? 'page' : undefined}");
   });
 });
+
+describe('AppShell skip link', () => {
+  it('is the first focusable element and targets the focusable main', () => {
+    const html = render();
+    const first = html.match(/<(?:a|button|input|select|textarea)\b[^>]*>|<[a-z]+\b[^>]*tabindex="0"[^>]*>/i)![0];
+    expect(first).toContain('href="#main-content"');
+    const main = html.match(/<main\b[^>]*>/)![0];
+    expect(main).toContain('id="main-content"');
+    expect(main).toContain('tabindex="-1"');
+    // the sticky header must not cover the start of the content after the jump
+    expect(main).toContain('scroll-mt-16');
+  });
+});
