@@ -21,10 +21,11 @@
 set -eu
 
 # PROBE_ANCESTORS is what the build is given; EXPECTED_CSP is the header value buildHeaders() in
-# next.config.ts then writes, written out in full so the file states exactly what is asserted.
+# next.config.ts then writes, written out in full so the file states exactly what is asserted:
+# 'self' plus exactly the two probe origins, in that order.
 # The comparison is exact, so a header that dropped or reordered an origin fails.
 readonly PROBE_ANCESTORS='https://a.example https://b.example'
-readonly EXPECTED_CSP="frame-ancestors 'self' https://project-pilot.opentriologue.ai https://a.example https://b.example"
+readonly EXPECTED_CSP="frame-ancestors 'self' https://a.example https://b.example"
 readonly INVALID_ANCESTOR='http://x.example'
 # The part of the validator's message that names the rule (next.config.ts throws with it);
 # checked with a plain substring match so a reworded example at its end still counts.

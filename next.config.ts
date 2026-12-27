@@ -1,8 +1,5 @@
 import type { NextConfig } from 'next';
 
-// The one origin that is meant to frame depsight: the project dashboard embeds the security page.
-export const DEFAULT_FRAME_ANCESTOR = 'https://project-pilot.opentriologue.ai';
-
 // The CSP host-source subset an entry must match, so characters the URL parser tolerates (`;`, `'`, `,`)
 // cannot end up in the header and add a directive.
 const HOST_SOURCE = /^https:\/\/([a-z0-9-]+(\.[a-z0-9-]+)*)(:\d{1,5})?$/i;
@@ -30,11 +27,9 @@ export function parseFrameAncestors(raw: string | undefined): string[] {
 }
 
 export function buildHeaders() {
-  const ancestors = [
-    "'self'",
-    DEFAULT_FRAME_ANCESTOR,
-    ...parseFrameAncestors(process.env.DEPSIGHT_FRAME_ANCESTORS),
-  ];
+  // Without DEPSIGHT_FRAME_ANCESTORS the directive is exactly `frame-ancestors 'self'`: only the app
+  // itself may frame it, and every other origin is one the operator listed at build time.
+  const ancestors = ["'self'", ...parseFrameAncestors(process.env.DEPSIGHT_FRAME_ANCESTORS)];
   return [
     {
       source: '/:path*',

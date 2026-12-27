@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-27T08:03:51Z, re-verified after the shared health check, the frame default and the token answer header Re-stamped: credentials-and-trust-boundaries.md, mcp-vs-web-api.md, rescan-and-staleness.md.
+
 - 2026-12-27T07:04:52Z, after the changes to names, counts and hints in the interface; claims re-verified against them Re-stamped: rescan-and-staleness.md, severity-signals.md.
 
 - 2026-12-23T15:47:45Z, `rescan-and-staleness.md` lists `lib/cve/packagist.ts`, which it already cites for the Packagist lookup, as a source; its statements on the lookup were read against that file and hold.
