@@ -2,6 +2,8 @@
 
 <!-- Add new entries at the top, newest first. -->
 
+- 2026-12-28T15:37:21Z, Re-verified after the compose limits section was added to the configuration docs. Re-stamped: rescan-and-staleness.md.
+
 - 2026-12-27T08:03:51Z, re-verified after the shared health check, the frame default and the token answer header Re-stamped: credentials-and-trust-boundaries.md, mcp-vs-web-api.md, rescan-and-staleness.md.
 
 - 2026-12-27T07:04:52Z, after the changes to names, counts and hints in the interface; claims re-verified against them Re-stamped: rescan-and-staleness.md, severity-signals.md.
