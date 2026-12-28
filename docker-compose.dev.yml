@@ -32,6 +32,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
 
   db:
     image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
@@ -49,6 +51,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # Shared memory (/dev/shm): Docker's default is 64 MiB.
+    shm_size: 128m
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   postgres_data:

@@ -1,4 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>LanNguyenSi/renovate-config"]
+  "extends": ["github>LanNguyenSi/renovate-config"],
+  "packageRules": [
+    {
+      "description": "The postgres image of the compose files and of the CI services moves in one pull request, so CI tests against the image that is shipped.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["postgres"],
+      "groupName": "postgres image",
+      "groupSlug": "postgres-image"
+    }
+  ]
 }

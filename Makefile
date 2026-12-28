@@ -126,7 +126,7 @@ install: ## Install dependencies locally (no Docker)
 	npm ci
 	npx prisma generate
 
-hooks: ## Set up Git pre-commit hooks (husky 9 + pinned lint-staged)
+hooks: ## Set up the Git pre-commit hook with the installed husky 9 and lint-staged (npm install first)
 	npx --no-install husky
 	cp .husky-pre-commit .husky/pre-commit
 	chmod +x .husky/pre-commit

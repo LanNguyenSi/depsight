@@ -7,7 +7,10 @@
 // and the dev and production stacks must not share a project name or a database volume.
 // It also holds the operational invariants of the same files: every service rotates its
 // logs and has a memory limit, the app and every database service have a CPU limit, and
-// the app has a healthcheck on /api/health that waits for the database to be healthy.
+// the app has a healthcheck on /api/health that waits for the database to be healthy. In the
+// production files every service also sets no-new-privileges and a process limit, drops all
+// capabilities (a database service adds back the four its entrypoint uses) and is not
+// privileged, and every database service sets its shared memory size.
 //
 // Usage: node scripts/check-compose-isolation.mjs [dir]
 //   dir  directory holding docker-compose*.yml and .relay.yml (default: the repo root)
@@ -99,6 +102,15 @@ export const isImplicitComposeName = (entry) => IMPLICIT_FOLDED.has(foldEntry(en
 const ALLOWED_DRIVER_OPTS = new Set();
 // The port PostgreSQL listens on in the container.
 const POSTGRES_PORT = 5432;
+// The highest process limit (pids_limit, which counts threads too) a production service may
+// set, and the least shared memory a database service gets.
+const MAX_PIDS = 256;
+const MIN_SHM_BYTES = 128 * 1024 * 1024;
+// What a database service may add back after dropping every capability: what the postgres
+// entrypoint uses as root (CHOWN only when the data directory holds files of another user).
+// Every other service adds none. The shipped database (service `db`) needs all four: without one
+// of them it can still start on a new volume and exit on the volume of the next deploy.
+const DB_CAPABILITIES = new Set(['CHOWN', 'DAC_OVERRIDE', 'SETGID', 'SETUID']);
 // What the child of `docker compose config` may inherit from the caller: where the docker
 // CLI finds the compose plugin and its context. Anything else (DATABASE_URL, a variable the
 // files interpolate, COMPOSE_*) could change the document it resolves.
@@ -205,11 +217,62 @@ const cpuLimit = (service) => {
   return Number.isFinite(cores) && cores > 0 ? cores : 0;
 };
 
+// A resolved process limit: pids_limit or deploy.resources.limits.pids, a number or a numeric
+// string. Anything else, -1 (unlimited) included, counts as not set.
+const pidsLimit = (service) => {
+  const count = Number(service.pids_limit ?? service.deploy?.resources?.limits?.pids);
+  return Number.isInteger(count) && count > 0 ? count : 0;
+};
+
+// Whether security_opt turns no-new-privileges on. Docker lets a later entry override an
+// earlier one, so every entry of that name has to be one of the spellings that turn it on.
+const setsNoNewPrivileges = (service) => {
+  const entries = (service.security_opt ?? [])
+    .map(String)
+    .filter((entry) => entry.startsWith('no-new-privileges'));
+  return (
+    entries.length > 0 && entries.every((entry) => /^no-new-privileges([:=]true)?$/.test(entry))
+  );
+};
+
+// A capability as Docker reads it: any case, with or without the CAP_ prefix.
+const capability = (name) => String(name).toUpperCase().replace(/^CAP_/, '');
+
 // `.ok` (fetch's 2xx flag), or both bounds of an explicit test: status >= 200 and < 300.
 const ACCEPTS_ONLY_2XX = /\.ok\b|status\s*>=\s*200\b[^;]*status\s*(<\s*300|<=\s*299)\b/;
 
+// What limits a process that got into a container, for every service of a production file:
+// no-new-privileges, a process limit, all capabilities dropped (a database service may add
+// back DB_CAPABILITIES, and `db` has to) and no privileged mode, which would return all of them.
+function checkPrivileges(file, name, service, isDatabase) {
+  if (!setsNoNewPrivileges(service)) {
+    fail(file, `${name} does not set security_opt no-new-privileges:true`);
+  }
+  const pids = pidsLimit(service);
+  if (pids === 0) fail(file, `${name} has no process limit (pids_limit)`);
+  else if (pids > MAX_PIDS) fail(file, `${name} pids_limit of ${pids} is above ${MAX_PIDS}`);
+  if (!(service.cap_drop ?? []).map(capability).includes('ALL')) {
+    fail(file, `${name} does not drop all capabilities (cap_drop: [ALL])`);
+  }
+  const capAdd = (service.cap_add ?? []).map(capability);
+  for (const added of capAdd) {
+    if (!(isDatabase && DB_CAPABILITIES.has(added))) {
+      fail(file, `${name} adds the capability ${added}`);
+    }
+  }
+  if (name === 'db') {
+    for (const needed of DB_CAPABILITIES) {
+      if (!capAdd.includes(needed)) {
+        fail(file, `db does not add back the capability ${needed}, which its entrypoint needs`);
+      }
+    }
+  }
+  if (service.privileged === true) fail(file, `${name} is privileged`);
+}
+
 // Rotation and a memory limit for every service (migrate included), a CPU limit for the
-// app and every database service (dbServices), and the app's healthcheck. Without
+// app and every database service (dbServices), shared memory for every database service,
+// the privilege limits above, and the app's healthcheck. Without
 // rotation the json-file driver grows one file per container for as long as it runs;
 // without a memory limit one service can take the host's memory from the database;
 // without a CPU limit a busy service can keep every core of the host off everything
@@ -230,6 +293,11 @@ function checkOperations(file, cfg) {
     if (name === 'app' || databases.has(name)) {
       if (cpuLimit(service) === 0) fail(file, `${name} has no CPU limit (cpus)`);
     }
+    // Docker's default is 64 MiB; an unset value resolves to no shm_size at all.
+    if (databases.has(name) && !(Number(service.shm_size) >= MIN_SHM_BYTES)) {
+      fail(file, `${name} has no shm_size of at least 128m`);
+    }
+    checkPrivileges(file, name, service, databases.has(name));
   }
 
   const app = cfg.services.app;
@@ -349,7 +417,9 @@ function checkOperations(file, cfg) {
 //   (checkProd only) password from        yes   no   not an exposure rule; the dev file has
 //     ${POSTGRES_PASSWORD}                           fixed dev/dev credentials on purpose
 //   (checkOperations) db logging, memory  yes   no   operational limits of the production
-//     and CPU limits, healthcheck                    files, not about who reaches the db
+//     and CPU limits, shm_size,                      files, not about who reaches the db
+//     no-new-privileges, pids_limit,
+//     capabilities, healthcheck
 //   (top level) no compose.y(a)ml,        yes   yes  docker compose without -f (make prod)
 //     docker-compose.yaml or override                prefers or merges them, and this check
 //     file in the repo root                          reads only the three shipped files

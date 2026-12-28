@@ -41,7 +41,10 @@ function dockerStages(): Array<{ name: string; body: string }> {
   expect(starts.length).toBeGreaterThan(0);
   return starts.map((m, i) => ({
     name: m[1],
-    body: text.slice(m.index as number, i + 1 < starts.length ? (starts[i + 1].index as number) : undefined),
+    body: text.slice(
+      m.index as number,
+      i + 1 < starts.length ? (starts[i + 1].index as number) : undefined,
+    ),
   }));
 }
 
@@ -52,30 +55,41 @@ const stage = (name: string) => {
 };
 
 describe('migrate service uses the repo build', () => {
-  it.each([HOSTED_FILE, SELF_HOSTED_FILE])('%s builds target migrate of this repo Dockerfile and names no image of its own', (file) => {
-    const block = code(migrateBlock(file));
-    expect(block).toMatch(/^ {4}build:\n {6}context: \.\n {6}dockerfile: Dockerfile\n {6}target: migrate\n/m);
-    // `image: node:20-slim` was the old step: a stock image with nothing of the lockfile in it.
-    expect(block).not.toMatch(/^ {4}image:/m);
-  });
+  it.each([HOSTED_FILE, SELF_HOSTED_FILE])(
+    '%s builds target migrate of this repo Dockerfile and names no image of its own',
+    (file) => {
+      const block = code(migrateBlock(file));
+      expect(block).toMatch(
+        /^ {4}build:\n {6}context: \.\n {6}dockerfile: Dockerfile\n {6}target: migrate\n/m,
+      );
+      // `image: node:20-slim` was the old step: a stock image with nothing of the lockfile in it.
+      expect(block).not.toMatch(/^ {4}image:/m);
+    },
+  );
 
-  it.each([HOSTED_FILE, SELF_HOSTED_FILE])('%s runs the CLI of the image: no version pin, no npx, no fetch at run time', (file) => {
-    const block = code(migrateBlock(file));
-    expect(block).not.toMatch(/prisma@/);
-    expect(block).not.toMatch(/\bnpx\b/);
-    expect(block).not.toMatch(/\bnpm\b/);
-    expect(block).not.toMatch(/apt-get|apt\b/);
-    // The schema and SQL are in the image; a bind mount would run the host's copy instead.
-    expect(block).not.toMatch(/^ {4}volumes:/m);
-  });
+  it.each([HOSTED_FILE, SELF_HOSTED_FILE])(
+    '%s runs the CLI of the image: no version pin, no npx, no fetch at run time',
+    (file) => {
+      const block = code(migrateBlock(file));
+      expect(block).not.toMatch(/prisma@/);
+      expect(block).not.toMatch(/\bnpx\b/);
+      expect(block).not.toMatch(/\bnpm\b/);
+      expect(block).not.toMatch(/apt-get|apt\b/);
+      // The schema and SQL are in the image; a bind mount would run the host's copy instead.
+      expect(block).not.toMatch(/^ {4}volumes:/m);
+    },
+  );
 
   it('joins only the private database network, which has no route out', () => {
     const block = code(migrateBlock());
     const networks = block.match(/^ {4}networks:\n((?: {6}- .*\n)+)/m);
     expect(networks, 'migrate lists its networks').not.toBeNull();
-    expect((networks as RegExpMatchArray)[1].trim().split('\n').map((l) => l.replace(/^\s*-\s*/, ''))).toEqual([
-      'db-internal',
-    ]);
+    expect(
+      (networks as RegExpMatchArray)[1]
+        .trim()
+        .split('\n')
+        .map((l) => l.replace(/^\s*-\s*/, '')),
+    ).toEqual(['db-internal']);
   });
 
   it('the self-hosting file runs the same commands as the hosted one, and neither accepts data loss', () => {
@@ -95,7 +109,9 @@ describe('migrate service uses the repo build', () => {
     expect(block).toMatch(/^ {4}profiles: \["tools"\]$/m);
     expect(block).toMatch(/^ {4}depends_on:\n {6}db:\n {8}condition: service_healthy$/m);
     // `:?` fails on an unset or empty value; a `:-` default would connect with a guess.
-    expect(block).toMatch(/^ {6}DATABASE_URL: postgresql:\/\/depsight:\$\{POSTGRES_PASSWORD:\?[^}]*\}@db:5432\/depsight$/m);
+    expect(block).toMatch(
+      /^ {6}DATABASE_URL: postgresql:\/\/depsight:\$\{POSTGRES_PASSWORD:\?[^}]*\}@db:5432\/depsight$/m,
+    );
     // No second source for the password: a `.env` loaded into the container could carry one.
     expect(block).not.toMatch(/env_file|PGPASSWORD/);
   });
@@ -152,7 +168,9 @@ describe('migrate image stage', () => {
     expect(code(cli)).not.toMatch(/\bnpm\b|\bnpx\b|\byarn\b|\bpnpm\b|apt-get/);
     // It starts from the installed `prisma` and the symlink points at the real CLI entry.
     expect(cli).toMatch(/find\("prisma", root\)/);
-    expect(cli).toMatch(/^ln -s \.\.\/prisma\/build\/index\.js \/out\/node_modules\/\.bin\/prisma$/m);
+    expect(cli).toMatch(
+      /^ln -s \.\.\/prisma\/build\/index\.js \/out\/node_modules\/\.bin\/prisma$/m,
+    );
     // --parents keeps the node_modules/<pkg> layout under /out; a flat copy breaks Node resolution.
     expect(cli).toMatch(/^xargs -a \/tmp\/prisma-cli\.list cp -a --parents -t \/out$/m);
     expect(existsSync(join(ROOT, 'node_modules/prisma/build/index.js'))).toBe(true);
@@ -173,7 +191,9 @@ describe('migrate image stage', () => {
     const migrate = stage('migrate').body;
     expect(migrate).toMatch(/^RUN CHECKPOINT_DISABLE=1 prisma --version$/m);
     // After the schema copy and before the switch to the non-root user.
-    expect(migrate.indexOf('prisma --version')).toBeGreaterThan(migrate.indexOf('COPY prisma ./prisma/'));
+    expect(migrate.indexOf('prisma --version')).toBeGreaterThan(
+      migrate.indexOf('COPY prisma ./prisma/'),
+    );
     expect(migrate.indexOf('prisma --version')).toBeLessThan(migrate.indexOf('USER node'));
   });
 
@@ -257,7 +277,10 @@ describe('migrate-cli closure script', () => {
 
   it('does not follow devDependencies or peerDependencies', () => {
     const root = tree({
-      'node_modules/prisma': pkg('prisma', { devDependencies: { dev: '1' }, peerDependencies: { peer: '1' } }),
+      'node_modules/prisma': pkg('prisma', {
+        devDependencies: { dev: '1' },
+        peerDependencies: { peer: '1' },
+      }),
       'node_modules/dev': pkg('dev'),
       'node_modules/peer': pkg('peer'),
     });
@@ -325,15 +348,25 @@ describe('migrate-cli closure script', () => {
   it('on the real install: the CLI and its engines are in, the app and its dev tooling are out', () => {
     const result = runScript(ROOT);
     expect(result.ok, result.stderr).toBe(true);
-    for (const wanted of ['node_modules/prisma', 'node_modules/@prisma/engines', 'node_modules/@prisma/config']) {
+    for (const wanted of [
+      'node_modules/prisma',
+      'node_modules/@prisma/engines',
+      'node_modules/@prisma/config',
+    ]) {
       expect(result.lines, wanted).toContain(wanted);
     }
-    for (const unwanted of ['node_modules/next', 'node_modules/react', 'node_modules/vitest', 'node_modules/@prisma/client']) {
+    for (const unwanted of [
+      'node_modules/next',
+      'node_modules/react',
+      'node_modules/vitest',
+      'node_modules/@prisma/client',
+    ]) {
       expect(result.lines, unwanted).not.toContain(unwanted);
     }
     // The tree is closed: every dependency of every listed package resolves inside a listed path.
     const listed = new Set(result.lines);
-    const inside = (path: string) => [...listed].some((l) => path === l || path.startsWith(`${l}/`));
+    const inside = (path: string) =>
+      [...listed].some((l) => path === l || path.startsWith(`${l}/`));
     for (const rel of result.lines) {
       const manifest = JSON.parse(readFileSync(join(ROOT, rel, 'package.json'), 'utf8')) as {
         dependencies?: Record<string, string>;
@@ -357,10 +390,14 @@ describe('migrate-cli closure script', () => {
   });
 
   it('on the real install: the copied CLI is the version the lockfile pins', () => {
-    const lock = JSON.parse(read('package-lock.json')) as { packages: Record<string, { version?: string }> };
+    const lock = JSON.parse(read('package-lock.json')) as {
+      packages: Record<string, { version?: string }>;
+    };
     const result = runScript(ROOT);
     for (const rel of result.lines) {
-      const installed = (JSON.parse(readFileSync(join(ROOT, rel, 'package.json'), 'utf8')) as { version: string }).version;
+      const installed = (
+        JSON.parse(readFileSync(join(ROOT, rel, 'package.json'), 'utf8')) as { version: string }
+      ).version;
       expect(installed, rel).toBe(lock.packages[rel]?.version);
     }
     expect(result.lines).toContain('node_modules/prisma');
@@ -400,7 +437,14 @@ describe('Prisma CLI version', () => {
 // stay green without a hand edit.
 describe('external base images are pinned by digest', () => {
   const DOCKERFILES = ['Dockerfile', 'Dockerfile.dev'];
-  const FILES = [...DOCKERFILES, HOSTED_FILE, SELF_HOSTED_FILE, 'docker-compose.dev.yml'];
+  // The workflow's postgres services test against the image the compose files ship.
+  const FILES = [
+    ...DOCKERFILES,
+    HOSTED_FILE,
+    SELF_HOSTED_FILE,
+    'docker-compose.dev.yml',
+    '.github/workflows/ci.yml',
+  ];
 
   /** The images a file pulls: `image:` lines, or `FROM` lines that do not name an earlier stage. */
   const externalImages = (file: string): string[] => {
@@ -411,7 +455,10 @@ describe('external base images are pinned by digest', () => {
     const stages = new Set<string>();
     const images: string[] = [];
     for (const [, rest] of text.matchAll(/^[ \t]*FROM[ \t]+(.+)$/gim)) {
-      const [image, as, name] = rest.trim().split(/\s+/).filter((word) => !word.startsWith('--'));
+      const [image, as, name] = rest
+        .trim()
+        .split(/\s+/)
+        .filter((word) => !word.startsWith('--'));
       if (!stages.has(image.toLowerCase())) images.push(image);
       if (as?.toLowerCase() === 'as') stages.add(name.toLowerCase());
     }
@@ -424,6 +471,14 @@ describe('external base images are pinned by digest', () => {
     for (const image of images) {
       expect(image, file).toMatch(/^[^@\s]+:[^@:/\s]+@sha256:[0-9a-f]{64}$/);
     }
+  });
+
+  it('the compose files and the workflow name one and the same postgres image', () => {
+    const files = FILES.filter((file) => !DOCKERFILES.includes(file));
+    const postgres = (file: string) =>
+      externalImages(file).filter((image) => /(^|\/)postgres[:@]/.test(image));
+    for (const file of files) expect(postgres(file), file).not.toHaveLength(0);
+    expect(new Set(files.flatMap(postgres))).toHaveProperty('size', 1);
   });
 
   it('one tag has one digest across all of these files', () => {

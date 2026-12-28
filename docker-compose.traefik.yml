@@ -71,6 +71,13 @@ services:
     # memory. Sizing: docs/configuration.md, Health check, resource limits and log rotation.
     mem_limit: 1536m
     logging: *default-logging
+    # The app runs as a non-root user and needs no capability. pids_limit bounds processes and
+    # threads. Values: docs/configuration.md, Health check, resource limits and log rotation.
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     labels:
       - "traefik.enable=true"
       # depsight.opentriologue.ai
@@ -110,6 +117,20 @@ services:
     cpus: 1.0
     mem_limit: 512m
     logging: *default-logging
+    # Shared memory (/dev/shm): Docker's default is 64 MiB. What is in it counts against mem_limit.
+    shm_size: 128m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    # The entrypoint starts as root: SETUID and SETGID switch to the postgres user, DAC_OVERRIDE
+    # reads its data directory, CHOWN gives files another user owns there back to postgres.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
     # Only the private db network: not on traefik-public, no published port.
     networks:
       - db-internal
@@ -142,6 +163,11 @@ services:
     # One-shot: the guard's CPU rule holds app and the database services, not this one.
     mem_limit: 512m
     logging: *default-logging
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks:
       - db-internal
 
