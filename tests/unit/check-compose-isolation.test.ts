@@ -100,6 +100,14 @@ const replaceFirst =
     return text.replace(from, () => to);
   };
 
+// Every occurrence of `from` goes to `to`; an anchor that is not there throws.
+const replaceEvery =
+  (from: string, to: string): Mutation =>
+  (text) => {
+    if (!text.includes(from)) throw new Error(`mutation anchor not found: ${from}`);
+    return text.split(from).join(to);
+  };
+
 describeIfCompose('check-compose-isolation guard', () => {
   it('passes on the shipped compose files', () => {
     const result = runGuard(fixture(null));
@@ -248,14 +256,6 @@ describeIfCompose('check-compose-isolation guard', () => {
   // and db; `docker compose config` drops a written zero, so the zero fixture proves
   // that a service resolving to no CPU limit never passes, however the zero was written.
   describe('the CPU limits', () => {
-    // Every occurrence of `from` goes to `to`; an anchor that is not there throws.
-    const replaceEvery =
-      (from: string, to: string): Mutation =>
-      (text) => {
-        if (!text.includes(from)) throw new Error(`mutation anchor not found: ${from}`);
-        return text.split(from).join(to);
-      };
-
     it.each(PROD_FILES)('ships cpus: 1.0 on app and db in %s', (file) => {
       const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
       expect(text.split('    cpus: 1.0\n').length - 1).toBe(2);
@@ -285,6 +285,10 @@ describeIfCompose('check-compose-isolation guard', () => {
               '    image: postgres:16-alpine',
               '    mem_limit: 512m',
               '    logging: *default-logging',
+              '    shm_size: 128m',
+              '    pids_limit: 256',
+              '    security_opt: [no-new-privileges:true]',
+              '    cap_drop: [ALL]',
               '    networks:',
               '      - db-internal',
               '',
@@ -298,17 +302,125 @@ describeIfCompose('check-compose-isolation guard', () => {
       expect(result.stderr).toContain('compose isolation check failed (1)');
     });
 
-    // The fallbacks read deploy.resources.limits: here the app's CPU and memory limits
-    // live only there (compose refuses a deploy.resources.limits block next to the
-    // top-level mem_limit, so both move together; the deploy memory resolves to a
-    // numeric string, which the memory rule must read too).
-    it('accepts deploy.resources.limits.cpus for the app in the hosted file', () => {
+    // The fallbacks read deploy.resources.limits: here the app's CPU, memory and process
+    // limits live only there. Compose refuses a deploy.resources.limits block next to a
+    // top-level cpus, mem_limit or pids_limit that it does not repeat, so all three move
+    // together; the deploy memory resolves to a numeric string, which the memory rule must
+    // read too.
+    it('accepts the deploy.resources.limits form of the app limits in the hosted file', () => {
       const result = runGuard(
         fixture(HOSTED, (text) =>
-          text.replace(
-            /    cpus: 1\.0\n    # Memory cap[\s\S]*?    mem_limit: 1536m\n/,
-            '    deploy:\n      resources:\n        limits:\n          cpus: 1\n          memory: 1536m\n',
+          replaceFirst(
+            '    pids_limit: 256\n',
+            '',
+          )(
+            text.replace(
+              /    cpus: 1\.0\n    # Memory cap[\s\S]*?    mem_limit: 1536m\n/,
+              '    deploy:\n      resources:\n        limits:\n          cpus: 1\n          memory: 1536m\n          pids: 100\n',
+            ),
           ),
+        ),
+      );
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+    });
+  });
+
+  // Every service of a production file sets no-new-privileges, a process limit and cap_drop
+  // ALL, and every database service its shared memory size. The single-rule rows mutate the
+  // hosted file, where the first occurrence of each app key is the app's.
+  describe('the privilege, process and shared memory limits', () => {
+    const NNP = '      - no-new-privileges:true\n';
+    const PIDS = '    pids_limit: 256\n';
+    const DROP = '    cap_drop:\n      - ALL\n';
+
+    it.each(PROD_FILES)('fails when app, db and migrate lose every limit in %s', (file) => {
+      const result = runGuard(
+        fixture(file, (text) =>
+          [
+            replaceEvery('    shm_size: 128m\n', ''),
+            replaceEvery(PIDS, ''),
+            replaceEvery(`    security_opt:\n${NNP}`, ''),
+            replaceEvery(DROP, ''),
+          ].reduce((acc, mutate) => mutate(acc), text),
+        ),
+      );
+      expectFailure(result, file, [
+        'db has no shm_size of at least 128m',
+        ...['app', 'db', 'migrate'].flatMap((name) => [
+          `${name} does not set security_opt no-new-privileges:true`,
+          `${name} has no process limit (pids_limit)`,
+          `${name} does not drop all capabilities (cap_drop: [ALL])`,
+        ]),
+      ]);
+    });
+
+    const weaker: Array<[string, Mutation, string]> = [
+      [
+        'a db shm_size below 128m',
+        replaceFirst('shm_size: 128m', 'shm_size: 127m'),
+        'db has no shm_size of at least 128m',
+      ],
+      [
+        'no-new-privileges:false',
+        replaceFirst(NNP, '      - no-new-privileges:false\n'),
+        'app does not set security_opt no-new-privileges:true',
+      ],
+      [
+        'a later entry that turns no-new-privileges off again',
+        replaceFirst(NNP, `${NNP}      - no-new-privileges:false\n`),
+        'app does not set security_opt no-new-privileges:true',
+      ],
+      [
+        'an unlimited pids_limit',
+        replaceFirst(PIDS, '    pids_limit: -1\n'),
+        'app has no process limit (pids_limit)',
+      ],
+      [
+        'a pids_limit above 256',
+        replaceFirst(PIDS, '    pids_limit: 257\n'),
+        'app pids_limit of 257 is above 256',
+      ],
+      [
+        'a cap_drop of one capability only',
+        replaceFirst(DROP, '    cap_drop:\n      - NET_RAW\n'),
+        'app does not drop all capabilities (cap_drop: [ALL])',
+      ],
+      [
+        'an app that adds a database capability back',
+        replaceFirst(DROP, `${DROP}    cap_add:\n      - CHOWN\n`),
+        'app adds the capability CHOWN',
+      ],
+      [
+        'a db that adds a further capability',
+        replaceFirst('      - CHOWN\n', '      - CHOWN\n      - SYS_ADMIN\n'),
+        'db adds the capability SYS_ADMIN',
+      ],
+      [
+        'a privileged app',
+        replaceFirst(PIDS, `${PIDS}    privileged: true\n`),
+        'app is privileged',
+      ],
+    ];
+
+    it.each(weaker)('fails on %s in the hosted file', (_name, mutate, message) => {
+      const result = runGuard(fixture(HOSTED, mutate));
+      expectFailure(result, HOSTED, [message]);
+      expect(result.stderr).toContain('compose isolation check failed (1)');
+    });
+
+    it('accepts the other spellings and stronger values in the hosted file', () => {
+      const result = runGuard(
+        fixture(HOSTED, (text) =>
+          [
+            // The first replacement changes the app's entry, so the second one finds db's.
+            replaceFirst(NNP, '      - no-new-privileges\n'),
+            replaceFirst(NNP, '      - no-new-privileges=true\n'),
+            replaceFirst(PIDS, '    pids_limit: 100\n'),
+            replaceFirst(DROP, '    cap_drop:\n      - all\n'),
+            replaceFirst('      - CHOWN\n', '      - cap_chown\n'),
+            replaceFirst('shm_size: 128m', 'shm_size: 256m'),
+          ].reduce((acc, mutate) => mutate(acc), text),
         ),
       );
       expect(result.stderr).toBe('');

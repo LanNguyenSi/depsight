@@ -400,7 +400,14 @@ describe('Prisma CLI version', () => {
 // stay green without a hand edit.
 describe('external base images are pinned by digest', () => {
   const DOCKERFILES = ['Dockerfile', 'Dockerfile.dev'];
-  const FILES = [...DOCKERFILES, HOSTED_FILE, SELF_HOSTED_FILE, 'docker-compose.dev.yml'];
+  // The workflow's postgres services test against the image the compose files ship.
+  const FILES = [
+    ...DOCKERFILES,
+    HOSTED_FILE,
+    SELF_HOSTED_FILE,
+    'docker-compose.dev.yml',
+    '.github/workflows/ci.yml',
+  ];
 
   /** The images a file pulls: `image:` lines, or `FROM` lines that do not name an earlier stage. */
   const externalImages = (file: string): string[] => {
