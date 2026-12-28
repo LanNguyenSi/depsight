@@ -108,7 +108,8 @@ const MAX_PIDS = 256;
 const MIN_SHM_BYTES = 128 * 1024 * 1024;
 // What a database service may add back after dropping every capability: what the postgres
 // entrypoint uses as root (CHOWN only when the data directory holds files of another user).
-// Every other service adds none.
+// Every other service adds none. The shipped database (service `db`) needs all four: without one
+// of them it can still start on a new volume and exit on the volume of the next deploy.
 const DB_CAPABILITIES = new Set(['CHOWN', 'DAC_OVERRIDE', 'SETGID', 'SETUID']);
 // What the child of `docker compose config` may inherit from the caller: where the docker
 // CLI finds the compose plugin and its context. Anything else (DATABASE_URL, a variable the
@@ -242,7 +243,7 @@ const ACCEPTS_ONLY_2XX = /\.ok\b|status\s*>=\s*200\b[^;]*status\s*(<\s*300|<=\s*
 
 // What limits a process that got into a container, for every service of a production file:
 // no-new-privileges, a process limit, all capabilities dropped (a database service may add
-// back DB_CAPABILITIES) and no privileged mode, which would return all of them.
+// back DB_CAPABILITIES, and `db` has to) and no privileged mode, which would return all of them.
 function checkPrivileges(file, name, service, isDatabase) {
   if (!setsNoNewPrivileges(service)) {
     fail(file, `${name} does not set security_opt no-new-privileges:true`);
@@ -253,9 +254,17 @@ function checkPrivileges(file, name, service, isDatabase) {
   if (!(service.cap_drop ?? []).map(capability).includes('ALL')) {
     fail(file, `${name} does not drop all capabilities (cap_drop: [ALL])`);
   }
-  for (const added of (service.cap_add ?? []).map(capability)) {
+  const capAdd = (service.cap_add ?? []).map(capability);
+  for (const added of capAdd) {
     if (!(isDatabase && DB_CAPABILITIES.has(added))) {
       fail(file, `${name} adds the capability ${added}`);
+    }
+  }
+  if (name === 'db') {
+    for (const needed of DB_CAPABILITIES) {
+      if (!capAdd.includes(needed)) {
+        fail(file, `db does not add back the capability ${needed}, which its entrypoint needs`);
+      }
     }
   }
   if (service.privileged === true) fail(file, `${name} is privileged`);

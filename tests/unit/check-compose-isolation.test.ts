@@ -273,7 +273,8 @@ describeIfCompose('check-compose-isolation guard', () => {
 
     // The rule holds every database service, not only the one named db: a second
     // postgres service without cpus fails the same way (on db-internal, internal and
-    // project-scoped, with logging and memory, so the CPU line is its only failure).
+    // project-scoped, with logging, memory and an allowed capability, so the CPU line is its
+    // only failure).
     it('fails on a postgres service without cpus in the hosted file', () => {
       const result = runGuard(
         fixture(HOSTED, (text) =>
@@ -289,6 +290,7 @@ describeIfCompose('check-compose-isolation guard', () => {
               '    pids_limit: 256',
               '    security_opt: [no-new-privileges:true]',
               '    cap_drop: [ALL]',
+              '    cap_add: [CHOWN]',
               '    networks:',
               '      - db-internal',
               '',
@@ -392,9 +394,9 @@ describeIfCompose('check-compose-isolation guard', () => {
         'app adds the capability CHOWN',
       ],
       [
-        'a db that adds a further capability',
-        replaceFirst('      - CHOWN\n', '      - CHOWN\n      - SYS_ADMIN\n'),
-        'db adds the capability SYS_ADMIN',
+        'a db that adds a further capability, a Docker default included',
+        replaceFirst('      - CHOWN\n', '      - CHOWN\n      - FOWNER\n'),
+        'db adds the capability FOWNER',
       ],
       [
         'a privileged app',
@@ -407,6 +409,48 @@ describeIfCompose('check-compose-isolation guard', () => {
       const result = runGuard(fixture(HOSTED, mutate));
       expectFailure(result, HOSTED, [message]);
       expect(result.stderr).toContain('compose isolation check failed (1)');
+    });
+
+    it.each(
+      PROD_FILES.flatMap((file) =>
+        ['CHOWN', 'DAC_OVERRIDE', 'SETGID', 'SETUID'].map((name) => [file, name] as const),
+      ),
+    )('fails in %s when db does not add back %s', (file, name) => {
+      const result = runGuard(fixture(file, replaceFirst(`      - ${name}\n`, '')));
+      expectFailure(result, file, [`db does not add back the capability ${name}`]);
+      expect(result.stderr).toContain('compose isolation check failed (1)');
+    });
+
+    // The rules hold every service and every database service, not only the shipped names.
+    it('fails on a second postgres service without any of these limits in the hosted file', () => {
+      const result = runGuard(
+        fixture(
+          HOSTED,
+          replaceFirst(
+            '\nvolumes:\n',
+            [
+              '',
+              '  pg-extra:',
+              '    image: postgres:16-alpine',
+              '    cpus: 1',
+              '    mem_limit: 512m',
+              '    logging: *default-logging',
+              '    networks:',
+              '      - db-internal',
+              '',
+              'volumes:',
+              '',
+            ].join('\n'),
+          ),
+        ),
+      );
+      expectFailure(result, HOSTED, [
+        'pg-extra has no shm_size of at least 128m',
+        'pg-extra does not set security_opt no-new-privileges:true',
+        'pg-extra has no process limit (pids_limit)',
+        'pg-extra does not drop all capabilities (cap_drop: [ALL])',
+      ]);
+      expect(result.stderr).toContain('compose isolation check failed (4)');
     });
 
     it('accepts the other spellings and stronger values in the hosted file', () => {
